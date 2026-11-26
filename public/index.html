@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Images · Crealika Desktop</title>
+  <link rel="stylesheet" href="/crealika-ui-core/themes/index.css">
+  <link rel="stylesheet" href="/crealika-ui-core/crealika-ui.css">
+  <link rel="stylesheet" href="/style.css">
+  <!--preferences-->
+  <script src="/crealika-ui-core/crealika-prefs.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main class="cr-page images">
+    <form id="form" class="images-panel images-form" novalidate>
+      <div class="cr-field">
+        <label for="prompt">Prompt</label>
+        <textarea id="prompt" class="cr-input" rows="6" maxlength="4000" placeholder="A red fox in a snowy forest at dawn, soft light"></textarea>
+      </div>
+
+      <div class="cr-field">
+        <label for="model">Model</label>
+        <select id="model" class="cr-input"></select>
+      </div>
+      <div id="model-box" class="images-model" hidden>
+        <p id="model-status" class="muted"></p>
+        <div id="download-track" class="cr-busy-track" hidden><div id="download-bar" class="cr-busy-bar"></div></div>
+        <div class="images-row">
+          <button id="download" class="cr-button cr-button-primary" type="button">Download</button>
+          <button id="download-cancel" class="cr-button" type="button" hidden>Pause</button>
+        </div>
+      </div>
+
+      <div class="cr-field">
+        <span class="cr-label" id="mode-label">Mode</span>
+        <div class="cr-segmented" role="group" aria-labelledby="mode-label">
+          <button id="mode-turbo" type="button" aria-pressed="true">Turbo</button>
+          <button id="mode-normal" type="button" aria-pressed="false">Quality</button>
+        </div>
+        <p id="mode-hint" class="images-hint muted"></p>
+      </div>
+
+      <div class="cr-field">
+        <label for="size">Format</label>
+        <select id="size" class="cr-input"></select>
+      </div>
+
+      <div class="cr-field">
+        <label for="seed">Seed</label>
+        <div class="images-row">
+          <input id="seed" class="cr-input" inputmode="numeric" placeholder="Random" autocomplete="off">
+          <button id="seed-clear" class="cr-button" type="button" title="Use a random seed">Random</button>
+        </div>
+      </div>
+
+      <button id="generate" class="cr-button cr-button-primary images-generate" type="submit">Generate</button>
+      <p id="form-error" class="images-error" role="alert"></p>
+      <p id="engine" class="images-hint muted"></p>
+    </form>
+
+    <section class="images-panel images-result">
+      <div id="result" class="images-stage"></div>
+      <div id="result-info" class="images-info" hidden>
+        <p id="result-prompt" class="images-prompt"></p>
+        <p id="result-meta" class="muted"></p>
+        <div class="images-row">
+          <button id="send-media" class="cr-button" type="button" hidden>Send to media library</button>
+          <button id="reuse" class="cr-button" type="button">Use these settings</button>
+        </div>
+        <p id="media-status" class="muted"></p>
+      </div>
+    </section>
+
+    <section class="images-history">
+      <h2>Recent images</h2>
+      <p id="history-dir" class="muted"></p>
+      <ul id="history" class="images-grid"></ul>
+    </section>
+  </main>
+</body>
+</html>

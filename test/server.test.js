@@ -1,0 +1,279 @@
+// Starts the service the way the host does: CREALIKA_* environment and the readiness line on
+// stdout. The host API, sd-server and the media library are fakes; model files are small blobs.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const secret = 'test-secret-0123456789';
+const ISSUER = 'http://127.0.0.1/auth';
+// The smallest PNG: 1×1 transparent.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+const blobs = { 'dit.gguf': Buffer.alloc(4000, 1), 'te.gguf': Buffer.alloc(3000, 2), 'vae.safetensors': Buffer.alloc(2000, 3), 'lora.safetensors': Buffer.alloc(1000, 4) };
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+
+let tmp, files, host, sd, child, base, cookie;
+const engineCalls = [];
+const imgGen = [];
+const mediaCalls = [];
+let jobPolls = 0;
+let failNext = false;
+
+function listen(server) {
+  return new Promise((r) => server.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${server.address().port}`)));
+}
+
+async function body(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  return Buffer.concat(chunks);
+}
+
+before(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'images-test-'));
+  for (const d of ['data', 'output', 'models/sd']) await fs.mkdir(path.join(tmp, d), { recursive: true });
+
+  // Model files and the media library on one server.
+  files = http.createServer(async (req, res) => {
+    const name = req.url.slice('/files/'.length);
+    if (req.url.startsWith('/files/') && blobs[name]) return res.end(blobs[name]);
+    const auth = req.headers.authorization;
+    if (req.url === '/api/v1/uploads' && req.method === 'POST') {
+      mediaCalls.push({ step: 'start', auth, body: JSON.parse(await body(req)) });
+      res.writeHead(201, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ uploadId: 'up1', chunkSize: 40, chunks: Math.ceil(PNG.length / 40), chunkPath: '/upload/up1/{index}?t=tok' }));
+    }
+    const part = /^\/upload\/up1\/(\d+)\?t=tok$/.exec(req.url);
+    if (part && req.method === 'PUT') {
+      mediaCalls.push({ step: `part ${part[1]}`, size: (await body(req)).length });
+      return res.end('{}');
+    }
+    if (req.url === '/api/v1/uploads/up1/complete' && req.method === 'POST') {
+      mediaCalls.push({ step: 'complete', auth, body: JSON.parse(await body(req)) });
+      res.writeHead(201, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ id: 'asset-1', title: 'x' }));
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const filesUrl = await listen(files);
+  const file = (name, dir) => ({ path: `${dir}/${name}`, url: `${filesUrl}/files/${name}`, size: blobs[name].length, sha256: sha(blobs[name]) });
+  const catalogFile = path.join(tmp, 'models.json');
+  await fs.writeFile(catalogFile, JSON.stringify({
+    files: { dit: file('dit.gguf', 'diffusion_models'), te: file('te.gguf', 'text_encoders'), vae: file('vae.safetensors', 'vae'), lora: file('lora.safetensors', 'loras') },
+    models: [{
+      id: 'tiny', name: 'Tiny', recipe: 'z-image', components: { diffusion_model: 'dit', llm: 'te', vae: 'vae' },
+      normal: { steps: 20, cfg: 4, sampler: 'euler' }, turbo: { lora: 'lora', strength: 1, steps: 8, cfg: 1, sampler: 'euler', flowShift: 3 },
+    }],
+    sizes: [[1024, 1024], [1216, 832]],
+  }));
+
+  // sd-server: native API with a key; a job is generating on the first poll, done on the second.
+  sd = http.createServer(async (req, res) => {
+    const send = (status, b) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(b));
+    };
+    if (req.headers.authorization !== 'Bearer sd-key') return send(401, {});
+    if (req.url === '/sdcpp/v1/models/refresh' && req.method === 'POST') return send(200, { errors: [] });
+    if (req.url === '/sdcpp/v1/img_gen' && req.method === 'POST') {
+      imgGen.push(JSON.parse(await body(req)));
+      jobPolls = 0;
+      return send(202, { id: `job${imgGen.length}`, status: 'queued' });
+    }
+    const m = /^\/sdcpp\/v1\/jobs\/(job\d+)(\/cancel)?$/.exec(req.url);
+    if (m && m[2]) return send(200, { id: m[1], status: 'generating', cancel_requested: true });
+    if (m) {
+      jobPolls++;
+      if (jobPolls < 2) return send(200, { id: m[1], status: 'generating', progress: { stage: 'sampling', completed: 3, total: 8, unit: 'steps' } });
+      if (failNext) {
+        failNext = false;
+        return send(200, { id: m[1], status: 'failed', error: { code: 'generation_failed', message: 'out of memory' } });
+      }
+      return send(200, { id: m[1], status: 'completed', result: { output_format: 'png', images: [{ index: 0, b64_json: PNG.toString('base64') }] } });
+    }
+    return send(404, {});
+  });
+  const sdUrl = await listen(sd);
+
+  host = http.createServer(async (req, res) => {
+    const send = (status, b) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(b));
+    };
+    if (req.headers.authorization !== 'Bearer launcher-token') return send(401, { error: 'unauthorized' });
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/v1/session') {
+      return send(200, { mode: 'signed-in', issuer: ISSUER, user: { sub: 'u1', username: 'tester' }, resources: [filesUrl] });
+    }
+    if (url.pathname === '/v1/preferences') return send(200, { locale: 'en', theme: 'dark' });
+    if (url.pathname === '/v1/token') {
+      return url.searchParams.get('resource') === filesUrl ? send(200, { access_token: 'media-token', expires_at: Date.now() + 60000 }) : send(403, {});
+    }
+    if (url.pathname === '/v1/engines') {
+      return send(200, { engines: [{ id: 'sd', name: 'stable-diffusion.cpp', version: 'v1', accel: 'vulkan', installed: true, running: false, declared: true, perModel: false, models: path.join(tmp, 'models/sd') }], external: [] });
+    }
+    const m = /^\/v1\/engines\/(\w+)\/(acquire|release)$/.exec(url.pathname);
+    if (m && req.method === 'POST') {
+      engineCalls.push(`${m[2]} ${m[1]}`);
+      return send(200, m[2] === 'acquire' ? { id: 'sd', url: sdUrl, apiKey: 'sd-key', version: 'v1', accel: 'vulkan', models: path.join(tmp, 'models/sd') } : { ok: true });
+    }
+    return send(404, { error: 'not_found' });
+  });
+  const hostUrl = await listen(host);
+
+  child = spawn(process.execPath, ['server.js'], {
+    cwd: root,
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: {
+      ...process.env,
+      CREALIKA_SERVICE_ID: 'images',
+      CREALIKA_HOME: tmp,
+      CREALIKA_DATA_DIR: path.join(tmp, 'data'),
+      CREALIKA_OUTPUT_DIR: path.join(tmp, 'output'),
+      CREALIKA_MODELS_DIR: path.join(tmp, 'models'),
+      CREALIKA_LAUNCHER_URL: hostUrl,
+      CREALIKA_LAUNCHER_TOKEN: 'launcher-token',
+      CREALIKA_SERVICE_SECRET: secret,
+      CREALIKA_IMAGES_CATALOG: catalogFile,
+      CREALIKA_MEDIA_URL: filesUrl,
+    },
+  });
+  const port = await new Promise((resolve, reject) => {
+    let buf = '';
+    child.stdout.on('data', (c) => {
+      buf += c;
+      const m = /CREALIKA_READY (\{.*\})/.exec(buf);
+      if (m) resolve(JSON.parse(m[1]).port);
+    });
+    child.on('exit', (code) => reject(new Error(`service exited with ${code}`)));
+  });
+  base = `http://127.0.0.1:${port}`;
+  const launch = await fetch(`${base}/crealika/launch?secret=${secret}`, { redirect: 'manual' });
+  cookie = launch.headers.get('set-cookie').split(';')[0];
+});
+
+after(async () => {
+  child?.kill();
+  for (const s of [files, sd, host]) s?.close();
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+const get = (p) => fetch(base + p, { headers: { cookie } });
+const post = (p, b) => fetch(base + p, { method: 'POST', headers: { cookie, origin: base, 'content-type': 'application/json' }, body: JSON.stringify(b ?? {}) });
+const state = async () => (await get('/api/state')).json();
+
+async function until(check, ms = 5000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const st = await state();
+    if (check(st)) return st;
+    if (Date.now() > end) throw new Error(`timed out: ${JSON.stringify(st)}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+test('the page and the state need the launch cookie', async () => {
+  assert.equal((await fetch(`${base}/api/state`)).status, 403);
+  const page = await get('/');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /crealika-preferences/);
+  const st = await state();
+  assert.equal(st.user.username, 'tester');
+  assert.equal(st.media, true);
+  assert.equal(st.engine.installed, true);
+  assert.deepEqual(st.models.map((m) => [m.id, m.ready, m.missingBytes]), [['tiny', false, 10000]]);
+  assert.equal(st.modelsDir, path.join(tmp, 'models/sd'));
+});
+
+test('generating needs the model files; downloading puts them into models/sd', async () => {
+  const early = await post('/api/generate', { prompt: 'a fox', model: 'tiny', width: 1024, height: 1024 });
+  assert.equal(early.status, 409);
+  assert.equal((await early.json()).error, 'model_not_ready');
+
+  assert.equal((await post('/api/models/tiny/download')).status, 202);
+  await until((st) => st.models[0].ready && !st.download);
+  assert.deepEqual(await fs.readFile(path.join(tmp, 'models/sd/diffusion_models/dit.gguf')), blobs['dit.gguf']);
+  assert.equal((await post('/api/models/nope/download')).status, 404);
+});
+
+test('a Turbo generation goes to sd-server with the recipe, files and LoRA, and is saved', async () => {
+  const bad = await post('/api/generate', { prompt: 'a fox', model: 'tiny', width: 1000, height: 1000 });
+  assert.equal(bad.status, 400);
+  assert.equal((await post('/api/generate', { prompt: ' ', model: 'tiny', width: 1024, height: 1024 })).status, 400);
+
+  const res = await post('/api/generate', { prompt: 'a fox in snow', model: 'tiny', turbo: true, width: 1216, height: 832, seed: 42 });
+  assert.equal(res.status, 202);
+  assert.equal((await post('/api/generate', { prompt: 'again', model: 'tiny', width: 1024, height: 1024 })).status, 409);
+  const st = await until((s) => s.generation.status === 'completed');
+  assert.deepEqual(engineCalls, ['acquire sd']);
+
+  const req = imgGen.at(-1);
+  assert.equal(req.prompt, 'a fox in snow');
+  assert.equal(req.seed, 42);
+  assert.deepEqual([req.width, req.height], [1216, 832]);
+  assert.deepEqual(req.model, { recipe: 'z-image', models: { diffusion_model: 'diffusion_models/dit.gguf', llm: 'text_encoders/te.gguf', vae: 'vae/vae.safetensors' } });
+  assert.deepEqual(req.lora, [{ path: 'lora.safetensors', multiplier: 1 }]);
+  assert.deepEqual(req.sample_params, { sample_method: 'euler', sample_steps: 8, guidance: { txt_cfg: 1 }, flow_shift: 3 });
+
+  const name = st.generation.image.name;
+  assert.match(name, /-42\.png$/);
+  assert.deepEqual(await fs.readFile(path.join(tmp, 'output', name)), PNG);
+  const img = await get(`/api/images/${name}`);
+  assert.equal(img.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await img.arrayBuffer()), PNG);
+  assert.equal((await get('/api/images/..%2Fdata%2Fmodels-verified.json')).status, 404);
+
+  const { images } = await (await get('/api/images')).json();
+  assert.equal(images[0].name, name);
+  assert.equal(images[0].prompt, 'a fox in snow');
+  assert.equal(images[0].turbo, true);
+  assert.equal(images[0].steps, 8);
+});
+
+test('the quality mode has no LoRA, a missing seed becomes a random one, failures are reported', async () => {
+  await post('/api/generate', { prompt: 'a cat', model: 'tiny', turbo: false, width: 1024, height: 1024 });
+  const st = await until((s) => s.generation.status === 'completed' && s.generation.params.prompt === 'a cat');
+  const req = imgGen.at(-1);
+  assert.deepEqual(req.lora, []);
+  assert.equal(req.sample_params.sample_steps, 20);
+  assert.ok(Number.isInteger(req.seed) && req.seed >= 0);
+  assert.equal(st.generation.params.seed, req.seed);
+
+  failNext = true;
+  await post('/api/generate', { prompt: 'a dog', model: 'tiny', width: 1024, height: 1024 });
+  const failed = await until((s) => s.generation.status === 'failed');
+  assert.equal(failed.generation.error.message, 'out of memory');
+});
+
+test('an image goes to the media library with a token issued for it, in parts', async () => {
+  const { images } = await (await get('/api/images')).json();
+  const fox = images.find((x) => x.prompt === 'a fox in snow');
+  const res = await post(`/api/images/${fox.name}/media`);
+  assert.equal(res.status, 201);
+  const { image } = await res.json();
+  assert.equal(image.media.assetId, 'asset-1');
+
+  const start = mediaCalls.find((c) => c.step === 'start');
+  assert.equal(start.auth, 'Bearer media-token');
+  assert.equal(start.body.size, PNG.length);
+  assert.equal(start.body.sha256, sha(PNG));
+  assert.equal(mediaCalls.filter((c) => c.step.startsWith('part')).reduce((n, c) => n + c.size, 0), PNG.length);
+  const complete = mediaCalls.find((c) => c.step === 'complete');
+  assert.equal(complete.body.metadata.prompt, 'a fox in snow');
+  assert.equal(complete.body.metadata.seed, 42);
+  // Kept next to the image, so the page shows it is already in the library.
+  assert.equal(JSON.parse(await fs.readFile(path.join(tmp, 'output', fox.name.replace('.png', '.json')), 'utf8')).media.assetId, 'asset-1');
+});
+
+test('releasing the engine hands it back to the host', async () => {
+  assert.equal((await post('/api/engine/release')).status, 200);
+  assert.ok(engineCalls.includes('release sd'));
+  assert.equal((await state()).engine.held, false);
+});

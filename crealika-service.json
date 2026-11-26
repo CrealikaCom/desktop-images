@@ -1,0 +1,11 @@
+{
+  "id": "images",
+  "name": "Images",
+  "version": "0.1.0",
+  "description": "Image generation on this computer with Z-Image and MOSS-Image, with a Turbo mode.",
+  "runtime": "node",
+  "entry": "server.js",
+  "engines": [
+    "sd"
+  ]
+}

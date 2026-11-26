@@ -1,0 +1,155 @@
+// Crealika Desktop Images: image generation on this computer through the shared
+// stable-diffusion.cpp engine. Downloads its models into the shared models/sd directory, keeps
+// the images in its output directory and, for a signed-in user, sends them to the media library.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  accessToken, acquireEngine, EngineUnavailable, launcherGet, listEngines, preferences, preferencesMeta, readEnv, readJson, releaseEngine,
+  sendJson, sendText, serve, serveUiCore, setPreferences,
+} from './lib/crealika-service.js';
+import { createGenerator, GenerationError, isImageName, listImages, updateInfo } from './src/generator.js';
+import { MediaError, mediaUrl, uploadImage } from './src/media.js';
+import { createModels, ModelsError } from './src/models.js';
+
+const cfg = readEnv();
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ENGINE = 'sd';
+// CREALIKA_IMAGES_CATALOG: another models.json, for trying other model files during development.
+const catalog = JSON.parse(await fs.readFile(process.env.CREALIKA_IMAGES_CATALOG || path.join(here, 'models.json'), 'utf8'));
+// The engine's own models folder (models/sd), where sd-server looks for files.
+const engineInfo = (await listEngines(cfg).catch(() => ({ engines: [] }))).engines?.find((e) => e.id === ENGINE);
+const models = createModels({
+  catalog,
+  dir: engineInfo?.models ?? path.join(cfg.modelsDir ?? path.join(cfg.home, 'models'), ENGINE),
+  stateFile: path.join(cfg.dataDir, 'models-verified.json'),
+});
+let held = false;
+const generator = createGenerator({
+  catalog,
+  models,
+  outputDir: cfg.outputDir,
+  acquire: async () => {
+    const e = await acquireEngine(cfg, ENGINE);
+    held = true;
+    return e;
+  },
+});
+
+const STATIC = {
+  '/': ['public/index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
+};
+
+const ERRORS = [GenerationError, MediaError];
+
+serve(cfg, async (req, res, url) => {
+  try {
+    await route(req, res, url);
+  } catch (err) {
+    if (ERRORS.some((E) => err instanceof E)) return sendJson(res, err.status, { error: err.code, message: err.message });
+    if (err instanceof ModelsError) return sendJson(res, err.code === 'unknown_model' ? 404 : 409, { error: err.code, message: err.message });
+    if (err instanceof EngineUnavailable) {
+      return sendJson(res, err.code === 'not_installed' ? 409 : 503, { error: err.code, message: err.code === 'not_installed' ? 'Install stable-diffusion.cpp in Crealika Desktop, Engines' : err.message });
+    }
+    throw err;
+  }
+});
+
+async function route(req, res, url) {
+  const { pathname } = url;
+  if (req.method === 'GET' && (await serveUiCore(res, pathname))) return;
+  const file = STATIC[pathname];
+  if (file && req.method === 'GET') {
+    let body = await fs.readFile(path.join(here, file[0]));
+    // The page gets the shared theme before its first paint.
+    if (pathname === '/') body = String(body).replace('<!--preferences-->', preferencesMeta(await preferences(cfg)));
+    res.writeHead(200, {
+      'content-type': file[1],
+      'content-security-policy': "default-src 'self'; style-src 'self'; img-src 'self' blob:",
+    });
+    return res.end(body);
+  }
+  if (pathname === '/api/state' && req.method === 'GET') {
+    const [session, prefs, modelState, engines] = await Promise.all([
+      launcherGet(cfg, '/v1/session'), preferences(cfg), models.status(), listEngines(cfg).catch(() => ({ engines: [] })),
+    ]);
+    const sd = engines.engines?.find((e) => e.id === ENGINE) ?? null;
+    return sendJson(res, 200, {
+      user: session.user ? { sub: session.user.sub, username: session.user.username ?? null } : null,
+      media: Boolean(mediaUrl(session)),
+      preferences: prefs,
+      engine: sd ? { installed: sd.installed, version: sd.version, accel: sd.accel, running: sd.running, held } : null,
+      models: modelState.models,
+      download: modelState.download,
+      modelsDir: modelState.dir,
+      sizes: catalog.sizes.map(([width, height]) => ({ width, height })),
+      generation: generator.current(),
+    });
+  }
+  if (pathname === '/api/preferences' && req.method === 'PUT') {
+    return sendJson(res, 200, await setPreferences(cfg, await readJson(req)));
+  }
+  let m = /^\/api\/models\/([a-z0-9.-]+)\/download$/.exec(pathname);
+  if (m && req.method === 'POST') {
+    await models.download(m[1]);
+    return sendJson(res, 202, { download: (await models.status()).download });
+  }
+  if (pathname === '/api/download/cancel' && req.method === 'POST') {
+    await models.cancel();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/generate' && req.method === 'POST') {
+    const body = await readJson(req);
+    return sendJson(res, 202, await generator.submit({
+      prompt: body.prompt, model: body.model, turbo: body.turbo, width: body.width, height: body.height, seed: body.seed,
+    }));
+  }
+  if (pathname === '/api/generate/cancel' && req.method === 'POST') {
+    return sendJson(res, 200, await generator.cancel());
+  }
+  if (pathname === '/api/engine/release' && req.method === 'POST') {
+    generator.forget();
+    held = false;
+    await releaseEngine(cfg, ENGINE);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/images' && req.method === 'GET') {
+    return sendJson(res, 200, { images: await listImages(cfg.outputDir), dir: cfg.outputDir });
+  }
+  m = /^\/api\/images\/([^/]+)$/.exec(pathname);
+  if (m && req.method === 'GET') {
+    const name = decodeURIComponent(m[1]);
+    if (!isImageName(name)) return sendText(res, 404, 'not found');
+    const bytes = await fs.readFile(path.join(cfg.outputDir, name)).catch(() => null);
+    if (!bytes) return sendText(res, 404, 'not found');
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000, immutable' });
+    return res.end(bytes);
+  }
+  m = /^\/api\/images\/([^/]+)\/media$/.exec(pathname);
+  if (m && req.method === 'POST') {
+    const name = decodeURIComponent(m[1]);
+    if (!isImageName(name)) return sendJson(res, 404, { error: 'not_found' });
+    const base = mediaUrl(await launcherGet(cfg, '/v1/session'));
+    if (!base) throw new MediaError(403, 'no_media', 'Sign in with Crealika ID in Crealika Desktop to use the media library');
+    const bytes = await fs.readFile(path.join(cfg.outputDir, name)).catch(() => null);
+    if (!bytes) return sendJson(res, 404, { error: 'not_found' });
+    const info = (await listImages(cfg.outputDir, Infinity)).find((x) => x.name === name) ?? { name };
+    const asset = await uploadImage({
+      base,
+      token: () => accessToken(cfg, base),
+      bytes,
+      filename: name,
+      title: (info.prompt ?? name).slice(0, 120),
+      metadata: {
+        generator: 'Crealika Desktop Images',
+        prompt: info.prompt, model: info.modelName ?? info.model, turbo: info.turbo, seed: info.seed,
+        width: info.width, height: info.height, steps: info.steps, cfg: info.cfg,
+      },
+    });
+    const updated = await updateInfo(cfg.outputDir, name, { media: { assetId: asset.id, at: new Date().toISOString() } });
+    return sendJson(res, 201, { image: updated });
+  }
+  return sendText(res, 404, 'not found');
+}

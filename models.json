@@ -1,0 +1,88 @@
+{
+  "files": {
+    "z-image": {
+      "path": "diffusion_models/z-image-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Z-Image-GGUF/resolve/a84a5f4e7dcff6bc446c0a54a477a4a21aa800b0/z-image-Q4_K_M.gguf",
+      "size": 3850115136,
+      "sha256": "e7fe0cd70917d8f266df936672210b5397bca8092a22608cf2c1fdc266f78a8c",
+      "license": "Apache-2.0"
+    },
+    "qwen3-4b": {
+      "path": "text_encoders/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "size": 2497281120,
+      "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+      "license": "Apache-2.0"
+    },
+    "flux1-vae": {
+      "path": "vae/flux1-ae.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors",
+      "size": 335304388,
+      "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
+      "license": "Apache-2.0"
+    },
+    "z-image-turbo-lora": {
+      "path": "loras/Z-Image-Fun-Lora-Distill-8-Steps-2603-ComfyUI.safetensors",
+      "url": "https://huggingface.co/alibaba-pai/Z-Image-Fun-Lora-Distill/resolve/f9a4db417ab7d8c1c5ffa9c0f03bdd72ae4a070c/Z-Image-Fun-Lora-Distill-8-Steps-2603-ComfyUI.safetensors",
+      "size": 568275120,
+      "sha256": "d04737b0fc145390730edc0e2032ca68ef6035a5aa5cd4af773ae7515e298270",
+      "license": "Apache-2.0"
+    },
+    "moss-image-sft": {
+      "path": "diffusion_models/MOSS-Image-SFT-Q4_K.gguf",
+      "url": "https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/resolve/2df0cb525ccf55467c6f8a9ee52fa8310db23b34/MOSS-Image-SFT-Q4_K.gguf",
+      "size": 3327400800,
+      "sha256": "902dbb0364d8b313cd91792b3cfe7c87b987386f0c5414986f3f1027b82b2225",
+      "license": "Apache-2.0"
+    },
+    "qwen3.5-9b": {
+      "path": "text_encoders/Qwen3.5-9B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+      "size": 5680522464,
+      "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+      "license": "Apache-2.0"
+    },
+    "qwen3.5-tokenizer": {
+      "path": "tokenizers/qwen3.5-moss-image-tokenizer.json",
+      "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json",
+      "size": 19989325,
+      "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+      "license": "Apache-2.0"
+    },
+    "flux2-vae": {
+      "path": "vae/flux2-vae.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/2929efe3cdd506c0a430bcfca70a9a8d805cc095/vae/flux2-vae.safetensors",
+      "size": 336211292,
+      "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+      "license": "Apache-2.0"
+    },
+    "moss-image-turbo-lora": {
+      "path": "loras/MOSS-Image-SFT-8-steps-dmd.safetensors",
+      "url": "https://huggingface.co/lodestones/MOSS-Image-SFT-8-steps-dmd/resolve/f95df83b5e90ae91ea412434b3f9b7f1c8c6314f/lora.safetensors",
+      "size": 1189176800,
+      "sha256": "4abb14e39c1a59018907581e609f43616ec6810126144ec2b1d2e6f8969628fe",
+      "license": "Apache-2.0"
+    }
+  },
+  "models": [
+    {
+      "id": "z-image",
+      "name": "Z-Image",
+      "source": "https://huggingface.co/Tongyi-MAI/Z-Image",
+      "recipe": "z-image",
+      "components": { "diffusion_model": "z-image", "llm": "qwen3-4b", "vae": "flux1-vae" },
+      "normal": { "steps": 25, "cfg": 4, "sampler": "euler" },
+      "turbo": { "lora": "z-image-turbo-lora", "strength": 1, "steps": 8, "cfg": 1, "sampler": "euler" }
+    },
+    {
+      "id": "moss-image",
+      "name": "MOSS-Image",
+      "source": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT",
+      "recipe": "moss-image-sft",
+      "components": { "diffusion_model": "moss-image-sft", "llm": "qwen3.5-9b", "tokenizer": "qwen3.5-tokenizer", "vae": "flux2-vae" },
+      "normal": { "steps": 20, "cfg": 3, "flowShift": 5, "sampler": "euler" },
+      "turbo": { "lora": "moss-image-turbo-lora", "strength": 1, "steps": 8, "cfg": 1, "flowShift": 5, "sampler": "euler" }
+    }
+  ],
+  "sizes": [[1024, 1024], [1152, 896], [896, 1152], [1216, 832], [832, 1216], [1344, 768], [768, 1344]]
+}

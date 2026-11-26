@@ -1,0 +1,15 @@
+Crealika Desktop Images
+Copyright 2026 Crealika
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+vendor/crealika-ui-core/ is a copy of Crealika UI core with its own LICENSE,
+NOTICE and TRADEMARKS.md. It includes the Onest font, Copyright 2021 The Onest
+Project Authors, licensed under the SIL Open Font License, Version 1.1
+(see vendor/crealika-ui-core/fonts/OFL.txt).
+
+The Crealika name and the logo files in vendor/crealika-ui-core/brand/ are not
+licensed under the Apache License. See TRADEMARKS.md.
+
+The image models are not part of this repository. The service downloads them
+from their authors' pages on request; each keeps its own license (see README.md).
