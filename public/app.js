@@ -21,11 +21,34 @@ async function api(url, { method = 'GET', body } = {}) {
   return data;
 }
 
+// The switcher between Crealika Desktop services: the host focuses a running service, starts an
+// installed one, or shows the rest in the launcher. Without the list the header shows the title.
+async function serviceSwitcher() {
+  try {
+    const { services } = await api('/api/services');
+    return {
+      current: services.find((s) => s.current)?.id,
+      guests: true,
+      items: services.map((s) => ({
+        id: s.id,
+        name: s.name,
+        summary: s.installed ? undefined : 'Not installed: opens Crealika Desktop',
+        onSelect: () => {
+          api(`/api/services/${s.id}/open`, { method: 'POST' }).catch((err) => showToast(err.message));
+        },
+      })),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 // Signing in and out happens in the launcher, so the header has no sign-in button or sign out.
 const header = mountAppHeader({
   locale: 'en',
   locales: ['en'],
   title: 'Images',
+  switcher: await serviceSwitcher(),
   account: undefined,
   preferences: {
     get: () => ({ locale: 'en', theme: state?.preferences.theme ?? 'system' }),

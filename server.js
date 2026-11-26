@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   accessToken, acquireEngine, EngineUnavailable, launcherGet, listEngines, preferences, preferencesMeta, readEnv, readJson, releaseEngine,
-  sendJson, sendText, serve, serveUiCore, setPreferences,
+  sendJson, sendText, serve, servicesRoute, serveUiCore, setPreferences,
 } from './lib/crealika-service.js';
 import { createGenerator, GenerationError, isImageName, listImages, updateInfo } from './src/generator.js';
 import { MediaError, mediaUrl, uploadImage } from './src/media.js';
@@ -60,6 +60,7 @@ serve(cfg, async (req, res, url) => {
 async function route(req, res, url) {
   const { pathname } = url;
   if (req.method === 'GET' && (await serveUiCore(res, pathname))) return;
+  if (await servicesRoute(cfg, req, res, url)) return;
   const file = STATIC[pathname];
   if (file && req.method === 'GET') {
     let body = await fs.readFile(path.join(here, file[0]));

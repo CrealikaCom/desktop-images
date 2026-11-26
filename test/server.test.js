@@ -19,6 +19,7 @@ const blobs = { 'dit.gguf': Buffer.alloc(4000, 1), 'te.gguf': Buffer.alloc(3000,
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
 let tmp, files, host, sd, child, base, cookie;
+const opened = [];
 const engineCalls = [];
 const imgGen = [];
 const mediaCalls = [];
@@ -118,6 +119,14 @@ before(async () => {
     }
     if (url.pathname === '/v1/engines') {
       return send(200, { engines: [{ id: 'sd', name: 'stable-diffusion.cpp', version: 'v1', accel: 'vulkan', installed: true, running: false, declared: true, perModel: false, models: path.join(tmp, 'models/sd') }], external: [] });
+    }
+    if (url.pathname === '/v1/services') {
+      return send(200, { services: [{ id: 'dummy', name: 'Dummy', description: '', installed: true, running: false, current: false }, { id: 'images', name: 'Images', description: '', installed: true, running: true, current: true }] });
+    }
+    const open = /^\/v1\/services\/([\w-]+)\/open$/.exec(url.pathname);
+    if (open && req.method === 'POST') {
+      opened.push(open[1]);
+      return send(200, { result: 'started' });
     }
     const m = /^\/v1\/engines\/(\w+)\/(acquire|release)$/.exec(url.pathname);
     if (m && req.method === 'POST') {
@@ -276,4 +285,13 @@ test('releasing the engine hands it back to the host', async () => {
   assert.equal((await post('/api/engine/release')).status, 200);
   assert.ok(engineCalls.includes('release sd'));
   assert.equal((await state()).engine.held, false);
+});
+
+test('the header switcher lists services and starts one through the host', async () => {
+  const { services } = await (await get('/api/services')).json();
+  assert.deepEqual(services.map((s) => [s.id, s.current]), [['dummy', false], ['images', true]]);
+  const res = await post('/api/services/dummy/open');
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { result: 'started' });
+  assert.deepEqual(opened, ['dummy']);
 });
