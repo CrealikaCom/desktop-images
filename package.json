@@ -1,10 +1,10 @@
 {
   "name": "@crealika-desktop/images",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
-  "description": "Crealika Desktop Images: image generation on this computer through the shared stable-diffusion.cpp engine",
+  "description": "Crealika Desktop Images: generate images on your computer",
   "scripts": {
     "test": "node --test"
   },
