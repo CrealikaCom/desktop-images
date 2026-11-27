@@ -49,6 +49,8 @@ lib/crealika-service.js Crealika Desktop service glue (same as in the template s
 vendor/crealika-ui-core copy of Crealika UI core (scripts/sync-ui-core.js)
 public/                 service page
 test/                   unit tests and the service started with a fake host, engine and media library
+scripts/                Crealika UI core sync, release archive
+.github/workflows/      tests, and releases for v<version> tags
 ```
 
 ## Development
@@ -59,8 +61,9 @@ Requires Node.js 22.13+, no dependencies.
 npm test
 ```
 
-The service is started by Crealika Desktop; without the `CREALIKA_*` variables it exits right
-away. To have the launcher install it from this checkout, add to the launcher's
+Crealika Desktop lists the released version in its built-in catalog. The service is started by
+Crealika Desktop; without the `CREALIKA_*` variables it exits right away. To have the launcher
+install it from this checkout instead, add to the launcher's
 `<home>/config/catalog.json`:
 
 ```json
@@ -69,6 +72,16 @@ away. To have the launcher install it from this checkout, add to the launcher's
 
 For development, `CREALIKA_IMAGES_CATALOG` points the service to another `models.json`, and
 `CREALIKA_MEDIA_URL` to another media library (it must be one of the session's services).
+
+## Releases
+
+Pushing a tag `v<version>` that matches `version` in `crealika-service.json` and `package.json`
+runs the tests and publishes a GitHub release (`.github/workflows/release.yml`) with
+`images-<version>.tar.gz`: the files tracked by git under a top folder `images/`, without the ones
+marked `export-ignore` in `.gitattributes` (tests, scripts, CI). The release also carries the
+archive's sha256 and `catalog-entry.json`, the entry for the launcher's catalog, which pins the
+archive by version and sha256. `node scripts/release-archive.js v<version>` builds the same files
+into `dist/` locally.
 
 ## License
 
