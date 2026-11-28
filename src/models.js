@@ -4,6 +4,10 @@
 // service can use them too. A file counts as ready once its SHA-256 matched: the result is kept
 // in the service data directory with the file's size and modification time, so the files are
 // not hashed again on every start. Downloads resume from a .part file next to the target.
+//
+// A file without a url is one the user gets and puts in place themselves (a model whose license
+// does not allow downloading it for them): any file in its folder whose name matches its pattern
+// is used, so it does not have to be renamed.
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -13,6 +17,9 @@ import { pipeline } from 'node:stream/promises';
 
 const KEY_RE = /^[a-z0-9][a-z0-9.-]{0,63}$/;
 const SLOTS = new Set(['diffusion_model', 'llm', 'vae', 'tokenizer', 'model', 'clip_l', 't5xxl']);
+// Basic settings: Speed is the weight of the speed-up LoRA, Quality picks one of three step counts.
+export const SPEEDS = Object.freeze({ slow: 0, normal: 0.5, fast: 1 });
+export const QUALITIES = Object.freeze(['low', 'average', 'best']);
 
 export class ModelsError extends Error {
   constructor(code, message) {
@@ -37,6 +44,16 @@ export function validateCatalog(catalog) {
     if (!KEY_RE.test(key)) throw new Error(`models: bad file key ${key}`);
     const rel = path.posix.normalize(f.path ?? '');
     if (!rel || rel.startsWith('..') || path.posix.isAbsolute(rel) || rel !== f.path) throw new Error(`models: bad path for ${key}`);
+    if (f.manual) {
+      if (f.url) throw new Error(`models: ${key} is either downloaded or put in place by the user`);
+      if (!isAllowedUrl(f.manual.page)) throw new Error(`models: ${key} needs a page to get it from`);
+      try {
+        new RegExp(f.manual.pattern ?? '', 'i');
+      } catch {
+        throw new Error(`models: ${key} has a bad pattern`);
+      }
+      continue;
+    }
     if (!isAllowedUrl(f.url)) throw new Error(`models: ${key} needs an https url`);
     if (!Number.isSafeInteger(f.size) || f.size <= 0) throw new Error(`models: ${key} needs a size`);
     if (!/^[0-9a-f]{64}$/.test(f.sha256 ?? '')) throw new Error(`models: ${key} needs a sha256`);
@@ -50,15 +67,17 @@ export function validateCatalog(catalog) {
       if (!SLOTS.has(slot)) throw new Error(`models: ${m.id} has an unknown slot ${slot}`);
       if (!files[key]) throw new Error(`models: ${m.id} needs an unknown file ${key}`);
     }
-    for (const mode of ['normal', 'turbo']) {
-      const p = m[mode];
-      if (!p) continue;
-      if (!Number.isInteger(p.steps) || p.steps < 1 || p.steps > 100) throw new Error(`models: ${m.id} ${mode} needs steps`);
-      if (typeof p.cfg !== 'number') throw new Error(`models: ${m.id} ${mode} needs cfg`);
-      if (p.lora && !files[p.lora]) throw new Error(`models: ${m.id} ${mode} needs an unknown file ${p.lora}`);
-      if (p.lora && !files[p.lora].path.startsWith('loras/')) throw new Error(`models: the LoRA of ${m.id} must be in loras/`);
+    if (m.lora && !files[m.lora]) throw new Error(`models: ${m.id} needs an unknown file ${m.lora}`);
+    if (m.lora && !files[m.lora].path.startsWith('loras/')) throw new Error(`models: the LoRA of ${m.id} must be in loras/`);
+    if (!m.presets?.slow) throw new Error(`models: ${m.id} needs slow presets`);
+    for (const [speed, p] of Object.entries(m.presets)) {
+      if (!(speed in SPEEDS)) throw new Error(`models: ${m.id} has an unknown speed ${speed}`);
+      if (SPEEDS[speed] > 0 && !m.lora) throw new Error(`models: ${m.id} ${speed} needs a speed-up LoRA`);
+      if (!Array.isArray(p.steps) || p.steps.length !== QUALITIES.length || !p.steps.every((n) => Number.isInteger(n) && n >= 1 && n <= 100)) {
+        throw new Error(`models: ${m.id} ${speed} needs ${QUALITIES.length} step counts`);
+      }
+      if (typeof p.cfg !== 'number' || p.cfg < 1 || p.cfg > 10) throw new Error(`models: ${m.id} ${speed} needs cfg`);
     }
-    if (!m.normal) throw new Error(`models: ${m.id} needs normal settings`);
   }
   if (!ids.size) throw new Error('models: no models');
   for (const s of catalog.sizes ?? []) {
@@ -70,11 +89,20 @@ export function validateCatalog(catalog) {
   return catalog;
 }
 
-// The files a model needs: its components and the Turbo LoRA.
+// The files a model needs: its components and the speed-up LoRA.
 export function modelFiles(catalog, model) {
   const keys = [...Object.values(model.components ?? {})];
-  if (model.turbo?.lora) keys.push(model.turbo.lora);
+  if (model.lora) keys.push(model.lora);
   return [...new Set(keys)];
+}
+
+// The Basic settings these values come from, or null when they were set by hand.
+export function presetOf(model, { lora, steps, cfg }) {
+  for (const [speed, p] of Object.entries(model.presets)) {
+    const quality = QUALITIES[p.steps.indexOf(steps)];
+    if (quality && SPEEDS[speed] === lora && p.cfg === cfg) return { speed, quality };
+  }
+  return null;
 }
 
 export function createModels({ catalog, dir, stateFile, fetch = globalThis.fetch, now = () => Date.now() }) {
@@ -103,8 +131,21 @@ export function createModels({ catalog, dir, stateFile, fetch = globalThis.fetch
 
   const target = (key) => path.join(dir, ...catalog.files[key].path.split('/'));
 
+  // Where a file put in place by the user is: its own name first, then any name matching the pattern.
+  async function locate(key) {
+    const f = catalog.files[key];
+    const folder = path.posix.dirname(f.path);
+    const pattern = f.manual.pattern ? new RegExp(f.manual.pattern, 'i') : null;
+    const names = await fs.readdir(path.join(dir, ...folder.split('/'))).catch(() => []);
+    const name = names.includes(path.posix.basename(f.path)) ? path.posix.basename(f.path) : names.sort().find((n) => pattern?.test(n) && !n.endsWith('.part'));
+    if (!name) return null;
+    const st = await fs.stat(path.join(dir, ...folder.split('/'), name)).catch(() => null);
+    return st?.isFile() && st.size > 0 ? `${folder}/${name}` : null;
+  }
+
   async function fileReady(key) {
     const f = catalog.files[key];
+    if (f.manual) return Boolean(await locate(key));
     const st = await fs.stat(target(key)).catch(() => null);
     if (!st || st.size !== f.size) return false;
     const v = (await loadVerified())[f.path];
@@ -135,19 +176,30 @@ export function createModels({ catalog, dir, stateFile, fetch = globalThis.fetch
   async function status() {
     const files = {};
     for (const key of Object.keys(catalog.files)) files[key] = await fileReady(key);
+    const size = (k) => catalog.files[k].size ?? 0;
     return {
       dir,
       models: catalog.models.map((m) => {
         const keys = modelFiles(catalog, m);
-        const missing = keys.filter((k) => !files[k]);
+        const missing = keys.filter((k) => !files[k] && !catalog.files[k].manual);
         return {
           id: m.id,
           name: m.name,
           source: m.source ?? null,
-          turbo: Boolean(m.turbo),
-          ready: !missing.length,
-          size: keys.reduce((n, k) => n + catalog.files[k].size, 0),
-          missingBytes: missing.reduce((n, k) => n + catalog.files[k].size, 0),
+          featured: Boolean(m.featured),
+          lora: Boolean(m.lora),
+          presets: m.presets,
+          licenses: [...new Set(keys.map((k) => catalog.files[k].license).filter(Boolean))],
+          ready: keys.every((k) => files[k]),
+          size: keys.reduce((n, k) => n + size(k), 0),
+          missingBytes: missing.reduce((n, k) => n + size(k), 0),
+          // Files the user gets themselves: where from, and the folder to put them in.
+          manual: keys.filter((k) => catalog.files[k].manual).map((k) => ({
+            name: path.posix.basename(catalog.files[k].path),
+            folder: path.join(dir, ...path.posix.dirname(catalog.files[k].path).split('/')),
+            page: catalog.files[k].manual.page,
+            ready: files[k],
+          })),
         };
       }),
       download: job
@@ -254,7 +306,7 @@ export function createModels({ catalog, dir, stateFile, fetch = globalThis.fetch
         throw new ModelsError('busy', 'another model is downloading');
       }
       const keys = [];
-      for (const key of modelFiles(catalog, m)) if (!(await fileReady(key))) keys.push(key);
+      for (const key of modelFiles(catalog, m)) if (!catalog.files[key].manual && !(await fileReady(key))) keys.push(key);
       if (!keys.length) return;
       const total = keys.reduce((n, k) => n + catalog.files[k].size, 0);
       await fs.mkdir(dir, { recursive: true });
@@ -276,18 +328,30 @@ export function createModels({ catalog, dir, stateFile, fetch = globalThis.fetch
       await done;
     },
 
-    // What sd-server needs for a generation: the recipe, component file ids and the Turbo LoRA.
-    selection(modelId, turbo) {
+    // What sd-server needs for a generation: the recipe, component file paths and the LoRA path
+    // (sd-server names LoRAs by their path inside loras/).
+    async selection(modelId) {
       const m = catalog.models.find((x) => x.id === modelId);
       if (!m) throw new ModelsError('unknown_model', `unknown model ${modelId}`);
-      const params = turbo && m.turbo ? m.turbo : m.normal;
+      const where = async (key) => (catalog.files[key].manual ? await locate(key) : catalog.files[key].path);
+      const models = {};
+      for (const [slot, key] of Object.entries(m.components)) models[slot] = await where(key);
+      const lora = m.lora ? await where(m.lora) : null;
       return {
         recipe: m.recipe,
-        models: Object.fromEntries(Object.entries(m.components).map(([slot, key]) => [slot, catalog.files[key].path])),
-        params,
-        // sd-server names LoRAs by their path inside loras/.
-        lora: params.lora ? [{ path: catalog.files[params.lora].path.slice('loras/'.length), multiplier: params.strength ?? 1 }] : [],
+        models,
+        sampler: m.sampler ?? 'euler',
+        scheduler: m.scheduler ?? null,
+        flowShift: m.flowShift ?? null,
+        lora: lora ? lora.slice('loras/'.length) : null,
       };
+    },
+
+    // The folders for files the user puts in place, so the folder named on the page is there.
+    async makeFolders() {
+      for (const f of Object.values(catalog.files)) {
+        if (f.manual) await fs.mkdir(path.join(dir, ...path.posix.dirname(f.path).split('/')), { recursive: true });
+      }
     },
 
     // Waits for a running download (tests and shutdown).

@@ -4,9 +4,13 @@
 import { randomInt } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { presetOf } from './models.js';
 
 const NAME_RE = /^[0-9TZ-]{20,40}-[0-9]{1,10}\.png$/;
 const MAX_PROMPT = 4000;
+// Image size: each side from 512 px in steps of 16, at most 4 megapixels in all. The real limit is
+// the video memory; a size that does not fit fails in the engine and the page shows its error.
+export const SIZE = Object.freeze({ min: 512, max: 4096, step: 16, pixels: 4 * 1024 * 1024 });
 
 export class GenerationError extends Error {
   constructor(status, code, message) {
@@ -60,11 +64,23 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
     if (prompt.length > MAX_PROMPT) throw new GenerationError(400, 'prompt_too_long', `The prompt is longer than ${MAX_PROMPT} characters`);
     const model = catalog.models.find((m) => m.id === input.model);
     if (!model) throw new GenerationError(400, 'unknown_model', 'Unknown model');
-    if (!catalog.sizes.some(([w, h]) => w === input.width && h === input.height)) throw new GenerationError(400, 'bad_size', 'Unsupported size');
+    const { width, height } = input;
+    const side = (n) => Number.isInteger(n) && n >= SIZE.min && n <= SIZE.max && n % SIZE.step === 0;
+    if (!side(width) || !side(height)) {
+      throw new GenerationError(400, 'bad_size', `Width and height are from ${SIZE.min} to ${SIZE.max} px in steps of ${SIZE.step}`);
+    }
+    if (width * height > SIZE.pixels) throw new GenerationError(400, 'bad_size', 'The image is larger than 4 megapixels');
+    const steps = input.steps;
+    if (!Number.isInteger(steps) || steps < 1 || steps > 100) throw new GenerationError(400, 'bad_steps', 'Steps are a whole number from 1 to 100');
+    if (typeof input.cfg !== 'number' || !(input.cfg >= 1 && input.cfg <= 10)) throw new GenerationError(400, 'bad_cfg', 'CFG is a number from 1 to 10');
+    const cfg = Math.round(input.cfg * 100) / 100;
+    const lora = input.lora ?? 0;
+    if (typeof lora !== 'number' || !(lora >= 0 && lora <= 1)) throw new GenerationError(400, 'bad_lora', 'The LoRA weight is from 0 to 1');
+    if (lora > 0 && !model.lora) throw new GenerationError(400, 'bad_lora', `${model.name} has no speed-up LoRA`);
     let seed = input.seed;
     if (seed === undefined || seed === null || seed === '') seed = randomInt(0, 2 ** 31 - 1);
     if (!Number.isInteger(seed) || seed < 0 || seed >= 2 ** 31) throw new GenerationError(400, 'bad_seed', 'The seed is a whole number from 0 to 2147483647');
-    return { prompt, model, turbo: Boolean(input.turbo) && Boolean(model.turbo), width: input.width, height: input.height, seed };
+    return { prompt, model, lora: Math.round(lora * 100) / 100, steps, cfg, width, height, seed };
   }
 
   async function save(job, b64) {
@@ -77,12 +93,14 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
       prompt: job.params.prompt,
       model: job.params.model,
       modelName: job.params.modelName,
-      turbo: job.params.turbo,
+      lora: job.params.lora,
+      steps: job.params.steps,
+      cfg: job.params.cfg,
+      speed: job.params.speed,
+      quality: job.params.quality,
       width: job.params.width,
       height: job.params.height,
       seed: job.params.seed,
-      steps: job.params.steps,
-      cfg: job.params.cfg,
       createdAt: new Date(job.createdAt).toISOString(),
       seconds: Math.round((now() - job.createdAt) / 100) / 10,
       media: null,
@@ -128,14 +146,15 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
       }
       const p = validate(input);
       if (!(await models.ready(p.model.id))) throw new GenerationError(409, 'model_not_ready', `Download ${p.model.name} first`);
-      const sel = models.selection(p.model.id, p.turbo);
+      const sel = await models.selection(p.model.id);
+      const preset = presetOf(p.model, p);
       const job = {
         id: `g${now().toString(36)}`,
         status: 'starting',
         createdAt: now(),
         params: {
-          prompt: p.prompt, model: p.model.id, modelName: p.model.name, turbo: p.turbo,
-          width: p.width, height: p.height, seed: p.seed, steps: sel.params.steps, cfg: sel.params.cfg,
+          prompt: p.prompt, model: p.model.id, modelName: p.model.name, lora: p.lora, steps: p.steps, cfg: p.cfg,
+          speed: preset?.speed ?? null, quality: preset?.quality ?? null, width: p.width, height: p.height, seed: p.seed,
         },
         progress: null,
         image: null,
@@ -148,10 +167,9 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
           await engineFetch('/sdcpp/v1/models/refresh', { method: 'POST' }).then((r) => r.body?.cancel());
           refreshed = true;
         }
-        const guidance = { txt_cfg: sel.params.cfg };
-        const sample = { sample_method: sel.params.sampler ?? 'euler', sample_steps: sel.params.steps, guidance };
-        if (sel.params.scheduler) sample.scheduler = sel.params.scheduler;
-        if (sel.params.flowShift !== undefined) sample.flow_shift = sel.params.flowShift;
+        const sample = { sample_method: sel.sampler, sample_steps: p.steps, guidance: { txt_cfg: p.cfg } };
+        if (sel.scheduler) sample.scheduler = sel.scheduler;
+        if (sel.flowShift !== null) sample.flow_shift = sel.flowShift;
         const { res, body } = await engineJson('/sdcpp/v1/img_gen', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -164,7 +182,7 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
             batch_count: 1,
             model: { recipe: sel.recipe, models: sel.models },
             sample_params: sample,
-            lora: sel.lora,
+            lora: p.lora > 0 && sel.lora ? [{ path: sel.lora, multiplier: p.lora }] : [],
             preview: 'none',
             output_format: 'png',
           }),
@@ -223,24 +241,58 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
   };
 }
 
-// Images in the output directory, newest first, from the JSON files next to them.
-export async function listImages(outputDir, limit = 48) {
-  const names = (await fs.readdir(outputDir).catch(() => [])).filter(isImageName).sort().reverse().slice(0, limit);
-  const out = [];
-  for (const name of names) {
-    try {
-      out.push(JSON.parse(await fs.readFile(path.join(outputDir, name.replace(/\.png$/, '.json')), 'utf8')));
-    } catch {
-      out.push({ name });
-    }
-  }
-  return out;
-}
+// Images in the output directory, newest first, from the JSON files next to them. The details
+// are read once and kept; the folder is listed again on every call, so new and removed files show.
+export function createGallery(outputDir) {
+  const known = new Map();
 
-export async function updateInfo(outputDir, name, patch) {
-  const file = path.join(outputDir, name.replace(/\.png$/, '.json'));
-  const info = JSON.parse(await fs.readFile(file, 'utf8').catch(() => JSON.stringify({ name })));
-  Object.assign(info, patch);
-  await fs.writeFile(file, JSON.stringify(info, null, 2));
-  return info;
+  async function read(name) {
+    if (known.has(name)) return known.get(name);
+    let info;
+    try {
+      info = JSON.parse(await fs.readFile(path.join(outputDir, name.replace(/\.png$/, '.json')), 'utf8'));
+    } catch {
+      info = { name };
+    }
+    // Images made before the free settings: Turbo was the full LoRA.
+    if (info.lora === undefined && info.turbo !== undefined) info.lora = info.turbo ? 1 : 0;
+    known.set(name, info);
+    return info;
+  }
+
+  return {
+    // offset and limit page through the images that match q (in the prompt) and the model.
+    async list({ offset = 0, limit = 48, q = '', model = '' } = {}) {
+      const names = (await fs.readdir(outputDir).catch(() => [])).filter(isImageName).sort().reverse();
+      for (const name of known.keys()) if (!names.includes(name)) known.delete(name);
+      const needle = q.trim().toLowerCase();
+      let matching = names;
+      if (needle || model) {
+        matching = [];
+        for (const name of names) {
+          const info = await read(name);
+          if (model && info.model !== model) continue;
+          if (needle && !(info.prompt ?? '').toLowerCase().includes(needle)) continue;
+          matching.push(name);
+        }
+      }
+      const images = [];
+      for (const name of matching.slice(offset, offset + limit)) images.push(await read(name));
+      return { images, total: matching.length, offset };
+    },
+
+    async get(name) {
+      const names = await fs.readdir(outputDir).catch(() => []);
+      return names.includes(name) ? read(name) : null;
+    },
+
+    async update(name, patch) {
+      const file = path.join(outputDir, name.replace(/\.png$/, '.json'));
+      const info = JSON.parse(await fs.readFile(file, 'utf8').catch(() => JSON.stringify({ name })));
+      Object.assign(info, patch);
+      await fs.writeFile(file, JSON.stringify(info, null, 2));
+      known.delete(name);
+      return read(name);
+    },
+  };
 }

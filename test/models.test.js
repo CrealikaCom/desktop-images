@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createModels, modelFiles, validateCatalog } from '../src/models.js';
+import { createModels, modelFiles, presetOf, validateCatalog } from '../src/models.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -53,18 +53,18 @@ function catalog(overrides = {}) {
     files: { a: file('a.gguf', 'diffusion_models'), b: file('b.safetensors', 'vae'), lora: file('lora.safetensors', 'loras'), ...overrides.files },
     models: [{
       id: 'm', name: 'M', recipe: 'r', components: { diffusion_model: 'a', vae: 'b' },
-      normal: { steps: 20, cfg: 4 }, turbo: { lora: 'lora', strength: 0.8, steps: 8, cfg: 1 },
-    }],
+      lora: 'lora', presets: { slow: { cfg: 4, steps: [20, 30, 40] }, fast: { cfg: 1, steps: [6, 8, 12] } },
+    }, ...(overrides.models ?? [])],
     sizes: [[1024, 1024]],
   };
 }
 
 test('the built-in catalog is valid: pinned https files with sizes and checksums', async () => {
   const c = validateCatalog(JSON.parse(await fs.readFile(path.join(root, 'models.json'), 'utf8')));
-  assert.deepEqual(c.models.map((m) => m.id), ['z-image', 'moss-image']);
+  assert.deepEqual(c.models.filter((m) => m.featured).map((m) => m.id), ['z-image', 'moss-image']);
   for (const m of c.models) {
-    assert.ok(m.turbo?.lora, `${m.id} has a Turbo LoRA`);
-    for (const key of modelFiles(c, m)) assert.match(c.files[key].url, /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//);
+    if (m.featured) assert.ok(m.lora && m.presets.normal && m.presets.fast, `${m.id} has a speed-up LoRA and all speeds`);
+    for (const key of modelFiles(c, m)) if (!c.files[key].manual) assert.match(c.files[key].url, /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//);
   }
 });
 
@@ -76,6 +76,11 @@ test('catalog checks: paths, urls, checksums and model references', () => {
   assert.throws(bad({ files: { ...catalog().files, a: { ...catalog().files.a, sha256: 'x' } } }), /sha256/);
   assert.throws(bad({ models: [{ ...catalog().models[0], components: { diffusion_model: 'nope' } }] }), /unknown file/);
   assert.throws(bad({ sizes: [[1000, 1000]] }), /size/);
+  const m = catalog().models[0];
+  assert.throws(bad({ models: [{ ...m, presets: { fast: m.presets.fast } }] }), /slow/);
+  assert.throws(bad({ models: [{ ...m, presets: { slow: { cfg: 4, steps: [20, 30] } } }] }), /3 step counts/);
+  assert.throws(bad({ models: [{ ...m, lora: undefined }] }), /fast needs a speed-up LoRA/);
+  assert.throws(bad({ files: { ...catalog().files, a: { path: 'diffusion_models/a.gguf', manual: { page: 'ftp://x' } } } }), /page/);
 });
 
 test('download: resumes after a broken connection, checks the hash and marks the files ready', async () => {
@@ -142,12 +147,46 @@ test('a file put in place by hand is checked once instead of downloaded', async 
   assert.deepEqual(requests, []);
 });
 
-test('selection: recipe, component files and the Turbo LoRA', () => {
+test('selection: recipe, component files and the LoRA path; presets back from the values', async () => {
   const models = createModels({ catalog: catalog(), dir: tmp, stateFile: path.join(tmp, 's.json') });
-  assert.deepEqual(models.selection('m', false), {
-    recipe: 'r', models: { diffusion_model: 'diffusion_models/a.gguf', vae: 'vae/b.safetensors' }, params: { steps: 20, cfg: 4 }, lora: [],
+  assert.deepEqual(await models.selection('m'), {
+    recipe: 'r', models: { diffusion_model: 'diffusion_models/a.gguf', vae: 'vae/b.safetensors' },
+    sampler: 'euler', scheduler: null, flowShift: null, lora: 'lora.safetensors',
   });
-  const t = models.selection('m', true);
-  assert.equal(t.params.steps, 8);
-  assert.deepEqual(t.lora, [{ path: 'lora.safetensors', multiplier: 0.8 }]);
+  const m = catalog().models[0];
+  assert.deepEqual(presetOf(m, { lora: 1, steps: 8, cfg: 1 }), { speed: 'fast', quality: 'average' });
+  assert.deepEqual(presetOf(m, { lora: 0, steps: 40, cfg: 4 }), { speed: 'slow', quality: 'best' });
+  assert.equal(presetOf(m, { lora: 1, steps: 9, cfg: 1 }), null);
+  assert.equal(presetOf(m, { lora: 0.5, steps: 8, cfg: 1 }), null);
+});
+
+test('a file the user puts in place: found by its pattern under any name, never downloaded', async () => {
+  const dir = path.join(tmp, 'own', 'sd');
+  const c = catalog({
+    files: { own: { path: 'diffusion_models/own-model.safetensors', manual: { page: 'https://example.com/own', pattern: '^own.*\\.(safetensors|gguf)$' }, license: 'Own license' } },
+    models: [{ id: 'own', name: 'Own', recipe: 'own', components: { diffusion_model: 'own', vae: 'b' }, presets: { slow: { cfg: 3, steps: [10, 20, 30] } } }],
+  });
+  const models = createModels({ catalog: c, dir, stateFile: path.join(tmp, 'own', 'v.json') });
+  let own = (await models.status()).models.find((m) => m.id === 'own');
+  assert.equal(own.ready, false);
+  assert.equal(own.missingBytes, blobs['b.safetensors'].length);
+  assert.deepEqual(own.manual, [{ name: 'own-model.safetensors', folder: path.join(dir, 'diffusion_models'), page: 'https://example.com/own', ready: false }]);
+  assert.deepEqual(own.licenses, ['Own license']);
+
+  // Download gets only the files that have a url.
+  requests.length = 0;
+  await models.download('own');
+  await models.idle();
+  assert.deepEqual(requests, ['b.safetensors']);
+  assert.equal(await models.ready('own'), false);
+
+  await models.makeFolders();
+  await fs.writeFile(path.join(dir, 'diffusion_models', 'Own_Model_v2.part'), 'x');
+  assert.equal(await models.ready('own'), false);
+  await fs.writeFile(path.join(dir, 'diffusion_models', 'Own_Model_v2.safetensors'), 'weights');
+  assert.equal(await models.ready('own'), true);
+  own = (await models.status()).models.find((m) => m.id === 'own');
+  assert.equal(own.manual[0].ready, true);
+  assert.equal((await models.selection('own')).models.diffusion_model, 'diffusion_models/Own_Model_v2.safetensors');
+  assert.equal((await models.selection('own')).lora, null);
 });

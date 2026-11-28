@@ -70,7 +70,8 @@ before(async () => {
     files: { dit: file('dit.gguf', 'diffusion_models'), te: file('te.gguf', 'text_encoders'), vae: file('vae.safetensors', 'vae'), lora: file('lora.safetensors', 'loras') },
     models: [{
       id: 'tiny', name: 'Tiny', recipe: 'z-image', components: { diffusion_model: 'dit', llm: 'te', vae: 'vae' },
-      normal: { steps: 20, cfg: 4, sampler: 'euler' }, turbo: { lora: 'lora', strength: 1, steps: 8, cfg: 1, sampler: 'euler', flowShift: 3 },
+      featured: true, sampler: 'euler', flowShift: 3, lora: 'lora',
+      presets: { slow: { cfg: 4, steps: [20, 30, 40] }, normal: { cfg: 2, steps: [10, 15, 20] }, fast: { cfg: 1, steps: [6, 8, 12] } },
     }],
     sizes: [[1024, 1024], [1216, 832]],
   }));
@@ -194,6 +195,9 @@ test('the page and the state need the launch cookie', async () => {
   assert.equal(page.status, 200);
   assert.match(await page.text(), /crealika-preferences/);
   const st = await state();
+  assert.deepEqual(st.sizeLimits, { min: 512, max: 4096, step: 16, pixels: 4194304 });
+  assert.equal(st.models[0].featured, true);
+  assert.deepEqual(st.models[0].presets.fast, { cfg: 1, steps: [6, 8, 12] });
   assert.equal(st.user.username, 'tester');
   assert.equal(st.media, true);
   assert.equal(st.engine.installed, true);
@@ -202,7 +206,7 @@ test('the page and the state need the launch cookie', async () => {
 });
 
 test('generating needs the model files; downloading puts them into models/sd', async () => {
-  const early = await post('/api/generate', { prompt: 'a fox', model: 'tiny', width: 1024, height: 1024 });
+  const early = await post('/api/generate', { prompt: 'a fox', model: 'tiny', steps: 8, cfg: 1, width: 1024, height: 1024 });
   assert.equal(early.status, 409);
   assert.equal((await early.json()).error, 'model_not_ready');
 
@@ -212,14 +216,22 @@ test('generating needs the model files; downloading puts them into models/sd', a
   assert.equal((await post('/api/models/nope/download')).status, 404);
 });
 
-test('a Turbo generation goes to sd-server with the recipe, files and LoRA, and is saved', async () => {
-  const bad = await post('/api/generate', { prompt: 'a fox', model: 'tiny', width: 1000, height: 1000 });
-  assert.equal(bad.status, 400);
-  assert.equal((await post('/api/generate', { prompt: ' ', model: 'tiny', width: 1024, height: 1024 })).status, 400);
+const job = (patch) => ({ prompt: 'a fox', model: 'tiny', lora: 1, steps: 8, cfg: 1, width: 1024, height: 1024, ...patch });
 
-  const res = await post('/api/generate', { prompt: 'a fox in snow', model: 'tiny', turbo: true, width: 1216, height: 832, seed: 42 });
+test('settings and sizes are checked: steps, CFG, LoRA weight, 512 px to 4 megapixels in steps of 16', async () => {
+  for (const patch of [
+    { width: 1000 }, { width: 496 }, { width: 2048, height: 2064 }, { steps: 0 }, { steps: 101 }, { steps: 8.5 },
+    { cfg: 0.5 }, { cfg: 11 }, { cfg: '3' }, { lora: 1.2 }, { lora: -0.1 }, { prompt: ' ' }, { seed: -1 },
+  ]) {
+    const res = await post('/api/generate', job(patch));
+    assert.equal(res.status, 400, JSON.stringify(patch));
+  }
+});
+
+test('a generation goes to sd-server with the recipe, files, LoRA weight, steps and CFG, and is saved', async () => {
+  const res = await post('/api/generate', job({ prompt: 'a fox in snow', width: 1216, height: 832, seed: 42 }));
   assert.equal(res.status, 202);
-  assert.equal((await post('/api/generate', { prompt: 'again', model: 'tiny', width: 1024, height: 1024 })).status, 409);
+  assert.equal((await post('/api/generate', job({ prompt: 'again' }))).status, 409);
   const st = await until((s) => s.generation.status === 'completed');
   assert.deepEqual(engineCalls, ['acquire sd']);
 
@@ -242,23 +254,49 @@ test('a Turbo generation goes to sd-server with the recipe, files and LoRA, and 
   const { images } = await (await get('/api/images')).json();
   assert.equal(images[0].name, name);
   assert.equal(images[0].prompt, 'a fox in snow');
-  assert.equal(images[0].turbo, true);
-  assert.equal(images[0].steps, 8);
+  assert.deepEqual([images[0].lora, images[0].steps, images[0].cfg, images[0].speed, images[0].quality], [1, 8, 1, 'fast', 'average']);
 });
 
-test('the quality mode has no LoRA, a missing seed becomes a random one, failures are reported', async () => {
-  await post('/api/generate', { prompt: 'a cat', model: 'tiny', turbo: false, width: 1024, height: 1024 });
-  const st = await until((s) => s.generation.status === 'completed' && s.generation.params.prompt === 'a cat');
-  const req = imgGen.at(-1);
+test('without the LoRA nothing is sent for it, half a LoRA is its weight; a missing seed is random; failures are reported', async () => {
+  await post('/api/generate', job({ prompt: 'a cat', lora: 0, steps: 33, cfg: 3.5 }));
+  let st = await until((s) => s.generation.status === 'completed' && s.generation.params.prompt === 'a cat');
+  let req = imgGen.at(-1);
   assert.deepEqual(req.lora, []);
-  assert.equal(req.sample_params.sample_steps, 20);
+  assert.equal(req.sample_params.sample_steps, 33);
+  assert.equal(req.sample_params.guidance.txt_cfg, 3.5);
   assert.ok(Number.isInteger(req.seed) && req.seed >= 0);
   assert.equal(st.generation.params.seed, req.seed);
+  assert.equal(st.generation.params.speed, null);
+
+  await post('/api/generate', job({ prompt: 'a cat at noon', lora: 0.5, steps: 15, cfg: 2, width: 2048, height: 2048 }));
+  st = await until((s) => s.generation.status === 'completed' && s.generation.params.prompt === 'a cat at noon');
+  req = imgGen.at(-1);
+  assert.deepEqual(req.lora, [{ path: 'lora.safetensors', multiplier: 0.5 }]);
+  assert.deepEqual([st.generation.params.speed, st.generation.params.quality], ['normal', 'average']);
 
   failNext = true;
-  await post('/api/generate', { prompt: 'a dog', model: 'tiny', width: 1024, height: 1024 });
+  await post('/api/generate', job({ prompt: 'a dog' }));
   const failed = await until((s) => s.generation.status === 'failed');
   assert.equal(failed.generation.error.message, 'out of memory');
+});
+
+test('the history pages through the images and filters them by prompt and model', async () => {
+  const all = await (await get('/api/images')).json();
+  assert.equal(all.total, 3);
+  assert.deepEqual(all.images.map((x) => x.prompt), ['a cat at noon', 'a cat', 'a fox in snow']);
+  const page = await (await get('/api/images?offset=1&limit=1')).json();
+  assert.deepEqual([page.total, page.offset, page.images.map((x) => x.prompt)], [3, 1, ['a cat']]);
+  const cats = await (await get('/api/images?q=CAT&limit=10')).json();
+  assert.deepEqual([cats.total, cats.images.map((x) => x.prompt)], [2, ['a cat at noon', 'a cat']]);
+  assert.equal((await (await get('/api/images?model=other')).json()).total, 0);
+  assert.equal((await (await get('/api/images?model=tiny&q=fox')).json()).total, 1);
+
+  // An image made before the free settings: Turbo means the full LoRA.
+  const old = '2026-01-01T00-00-00-000Z-7.png';
+  await fs.writeFile(path.join(tmp, 'output', old), PNG);
+  await fs.writeFile(path.join(tmp, 'output', old.replace('.png', '.json')), JSON.stringify({ name: old, prompt: 'old', model: 'tiny', turbo: true, steps: 8, cfg: 1 }));
+  const last = await (await get('/api/images?offset=3')).json();
+  assert.deepEqual([last.images[0].name, last.images[0].lora], [old, 1]);
 });
 
 test('an image goes to the media library with a token issued for it, in parts', async () => {

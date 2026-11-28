@@ -1,22 +1,36 @@
 # Crealika Desktop Images
 
 Image generation on your own computer, as a Crealika Desktop service. Describe a picture, pick a
-model, a mode, a format and optionally a seed; the image is drawn by the shared
+model, a speed, a quality and a format (or set the LoRA weight, steps, CFG, size and seed
+yourself); the image is drawn by the shared
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) engine and saved in
 `<home>/output/images`. Signed in with Crealika ID, you can also send an image to your Crealika
 media library.
 
 ## Models
 
-| Model | Files | Turbo mode |
+| Model | Files | Speed-up LoRA |
 | --- | --- | --- |
 | [Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) | Z-Image Q4_K_M, Qwen3-4B Instruct Q4_K_M, FLUX.1 VAE: 7.3 GB | [Z-Image-Fun-Lora-Distill](https://huggingface.co/alibaba-pai/Z-Image-Fun-Lora-Distill), 8 steps |
 | [MOSS-Image SFT](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | MOSS-Image SFT Q4_K, Qwen3.5-9B Q4_K_M, its tokenizer, FLUX.2 VAE: 10.6 GB | [MOSS-Image-SFT-8-steps-dmd](https://huggingface.co/lodestones/MOSS-Image-SFT-8-steps-dmd), 8 steps |
 
 All of them are licensed under Apache-2.0 by their authors. They are not part of this repository:
 `models.json` pins each file (Hugging Face revision, size and SHA-256), and the service downloads
-a model when you ask for it. Turbo adds the speed-up LoRA and uses 8 steps without
-classifier-free guidance; Quality runs the base model with more steps.
+a model when you ask for it. Models marked `featured` are always offered in the model list; the
+others are listed on the Models tab and join the list once they are on the computer.
+
+## Settings
+
+Basic settings are two choices of three. Speed is the weight of the model's speed-up LoRA: Slow
+runs without it, Normal at 0.5, Fast at 1. Quality picks one of three step counts; each model has
+its own table of steps and CFG for every speed in `models.json` (`presets`). Advanced shows the
+same values and lets you set them yourself: LoRA weight 0 to 1, steps 1 to 100, CFG 1 to 10, width
+and height from 512 px in steps of 16 up to 4 megapixels, and the seed. Changed Advanced values are
+used instead of Basic until you reset them.
+
+A file whose license does not allow downloading it for you has no `url` in `models.json` but a
+`manual` entry: the page to get it from and a name pattern. The Models tab shows where to put it;
+any file in that folder whose name matches the pattern is used, so it does not need renaming.
 
 Files go to the engine's own folder, `<home>/models/sd/` (`diffusion_models/`, `text_encoders/`,
 `tokenizers/`, `vae/`, `loras/`), so other services and the sd-server web UI see them too. A
@@ -32,8 +46,9 @@ passes the key to the page. Each generation is a job of the native sd-server API
 (`POST /sdcpp/v1/img_gen` with the recipe, the component files and the LoRA), followed until it is
 done; the page shows the stage and the sampling step, and can cancel it. One image at a time.
 
-Every image is a PNG with a JSON file next to it: prompt, model, mode, size, seed, steps, time and,
-once sent, the media library asset id. The media library gets the PNG with the same details as
+Every image is a PNG with a JSON file next to it: prompt, model, LoRA weight, steps, CFG (and the
+Basic speed and quality they come from), size, seed, time and, once sent, the media library asset
+id. The History tab pages through them, filtered by words of the prompt and by model. The media library gets the PNG with the same details as
 metadata, through its public address with an access token issued for it.
 
 ## Layout

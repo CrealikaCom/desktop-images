@@ -12,70 +12,167 @@
 </head>
 <body>
   <main class="cr-page images">
-    <form id="form" class="images-panel images-form" novalidate>
-      <div class="cr-field">
-        <label for="prompt">Prompt</label>
-        <textarea id="prompt" class="cr-input" rows="6" maxlength="4000" placeholder="A red fox in a snowy forest at dawn, soft light"></textarea>
-      </div>
+    <div class="images-tabs" role="tablist" aria-label="Images">
+      <button id="tab-generate" type="button" role="tab" aria-controls="panel-generate" aria-selected="true">Generate</button>
+      <button id="tab-history" type="button" role="tab" aria-controls="panel-history" aria-selected="false" tabindex="-1">History</button>
+      <button id="tab-models" type="button" role="tab" aria-controls="panel-models" aria-selected="false" tabindex="-1">Models</button>
+    </div>
 
-      <div class="cr-field">
-        <label for="model">Model</label>
-        <select id="model" class="cr-input"></select>
-      </div>
-      <div id="model-box" class="images-model" hidden>
-        <p id="model-status" class="muted"></p>
-        <div id="download-track" class="cr-busy-track" hidden><div id="download-bar" class="cr-busy-bar"></div></div>
-        <div class="images-row">
-          <button id="download" class="cr-button cr-button-primary" type="button">Download</button>
-          <button id="download-cancel" class="cr-button" type="button" hidden>Pause</button>
+    <section id="panel-generate" class="images-studio" role="tabpanel" aria-labelledby="tab-generate">
+      <form id="form" class="images-panel images-form" novalidate>
+        <div class="cr-field">
+          <label for="prompt">Prompt</label>
+          <textarea id="prompt" class="cr-input" rows="6" maxlength="4000" placeholder="A red fox in a snowy forest at dawn, soft light"></textarea>
         </div>
-      </div>
 
-      <div class="cr-field">
-        <span class="cr-label" id="mode-label">Mode</span>
-        <div class="cr-segmented" role="group" aria-labelledby="mode-label">
-          <button id="mode-turbo" type="button" aria-pressed="true">Turbo</button>
-          <button id="mode-normal" type="button" aria-pressed="false">Quality</button>
+        <div class="cr-field">
+          <label for="model">Model</label>
+          <select id="model" class="cr-input"></select>
         </div>
-        <p id="mode-hint" class="images-hint muted"></p>
-      </div>
-
-      <div class="cr-field">
-        <label for="size">Format</label>
-        <select id="size" class="cr-input"></select>
-      </div>
-
-      <div class="cr-field">
-        <label for="seed">Seed</label>
-        <div class="images-row">
-          <input id="seed" class="cr-input" inputmode="numeric" placeholder="Random" autocomplete="off">
-          <button id="seed-clear" class="cr-button" type="button" title="Use a random seed">Random</button>
+        <div id="model-box" class="images-model" hidden>
+          <p id="model-status" class="muted"></p>
+          <div id="download-track" class="cr-busy-track" hidden><div id="download-bar" class="cr-busy-bar"></div></div>
+          <div class="images-row">
+            <button id="download" class="cr-button cr-button-primary" type="button">Download</button>
+            <button id="download-cancel" class="cr-button" type="button" hidden>Pause</button>
+          </div>
         </div>
-      </div>
 
-      <button id="generate" class="cr-button cr-button-primary images-generate" type="submit">Generate</button>
-      <p id="form-error" class="images-error" role="alert"></p>
-      <p id="engine" class="images-hint muted"></p>
-    </form>
+        <div class="images-settings">
+          <div class="images-settings-head">
+            <span class="cr-label">Generation settings</span>
+            <div class="cr-segmented" role="group" aria-label="Generation settings">
+              <button id="show-basic" type="button" aria-pressed="true" aria-controls="basic">Basic</button>
+              <button id="show-advanced" type="button" aria-pressed="false" aria-controls="advanced">Advanced</button>
+            </div>
+          </div>
 
-    <section class="images-panel images-result">
-      <div id="result" class="images-stage"></div>
-      <div id="result-info" class="images-info" hidden>
-        <p id="result-prompt" class="images-prompt"></p>
-        <p id="result-meta" class="muted"></p>
-        <div class="images-row">
-          <button id="send-media" class="cr-button" type="button" hidden>Send to media library</button>
-          <button id="reuse" class="cr-button" type="button">Use these settings</button>
+          <div id="basic" class="images-settings-body">
+            <p id="basic-locked" class="images-note" hidden>
+              Advanced settings were changed, so these are not used.
+              <button id="basic-reset" class="images-link" type="button">Back to Basic</button>
+            </p>
+            <fieldset id="speed" class="images-stops">
+              <legend class="cr-label">Speed</legend>
+              <div class="images-stops-track">
+                <label><input type="radio" name="speed" value="slow"><span>Slow</span></label>
+                <label><input type="radio" name="speed" value="normal"><span>Normal</span></label>
+                <label><input type="radio" name="speed" value="fast"><span>Fast</span></label>
+              </div>
+            </fieldset>
+            <fieldset id="quality" class="images-stops">
+              <legend class="cr-label">Quality</legend>
+              <div class="images-stops-track">
+                <label><input type="radio" name="quality" value="low"><span>Low</span></label>
+                <label><input type="radio" name="quality" value="average"><span>Average</span></label>
+                <label><input type="radio" name="quality" value="best"><span>Best</span></label>
+              </div>
+            </fieldset>
+            <p id="basic-hint" class="images-hint muted"></p>
+            <div class="cr-field">
+              <label for="size">Format</label>
+              <select id="size" class="cr-input"></select>
+            </div>
+          </div>
+
+          <div id="advanced" class="images-settings-body" hidden>
+            <div id="lora-slot"></div>
+            <div class="images-pair">
+              <div class="cr-field">
+                <label for="steps">Steps</label>
+                <input id="steps" class="cr-input" type="number" min="1" max="100" step="1" inputmode="numeric">
+              </div>
+              <div class="cr-field">
+                <label for="cfg">CFG</label>
+                <input id="cfg" class="cr-input" type="number" min="1" max="10" step="0.1" inputmode="decimal">
+              </div>
+            </div>
+            <div class="images-pair">
+              <div class="cr-field">
+                <label for="width">Width, px</label>
+                <input id="width" class="cr-input" type="number" min="512" max="4096" step="16" inputmode="numeric">
+              </div>
+              <div class="cr-field">
+                <label for="height">Height, px</label>
+                <input id="height" class="cr-input" type="number" min="512" max="4096" step="16" inputmode="numeric">
+              </div>
+            </div>
+            <p id="size-hint" class="images-hint muted"></p>
+            <div class="cr-field">
+              <label for="seed">Seed</label>
+              <div class="images-row">
+                <input id="seed" class="cr-input" inputmode="numeric" placeholder="Random" autocomplete="off">
+                <button id="seed-clear" class="cr-button" type="button" title="Use a random seed">Random</button>
+              </div>
+            </div>
+            <button id="advanced-reset" class="cr-button" type="button">Reset to Basic</button>
+          </div>
         </div>
-        <p id="media-status" class="muted"></p>
-      </div>
+
+        <button id="generate" class="cr-button cr-button-primary images-generate" type="submit">Generate</button>
+        <p id="form-error" class="images-error" role="alert"></p>
+        <p id="engine" class="images-hint muted"></p>
+      </form>
+
+      <section class="images-panel images-result">
+        <div id="result" class="images-stage"></div>
+        <div id="result-info" class="images-info" hidden>
+          <p class="images-prompt js-prompt"></p>
+          <p class="muted js-meta"></p>
+          <div class="images-row">
+            <button class="cr-button js-send" type="button" hidden>Send to media library</button>
+            <button class="cr-button js-reuse" type="button">Use these settings</button>
+          </div>
+          <p class="muted images-status js-status"></p>
+        </div>
+      </section>
+
+      <section class="images-recent">
+        <h2>Recent images</h2>
+        <p id="history-dir" class="muted"></p>
+        <ul id="recent" class="images-grid"></ul>
+      </section>
     </section>
 
-    <section class="images-history">
-      <h2>Recent images</h2>
-      <p id="history-dir" class="muted"></p>
-      <ul id="history" class="images-grid"></ul>
+    <section id="panel-history" class="images-archive" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <form id="filters" class="images-filters">
+        <div class="cr-field images-filter-text">
+          <label for="filter-q">Prompt</label>
+          <input id="filter-q" class="cr-input" type="search" maxlength="200" placeholder="Words from the prompt">
+        </div>
+        <div class="cr-field">
+          <label for="filter-model">Model</label>
+          <select id="filter-model" class="cr-input"></select>
+        </div>
+        <button class="cr-button" type="submit">Apply</button>
+      </form>
+      <ul id="archive" class="images-grid" aria-live="polite"></ul>
+      <p id="archive-empty" class="muted" hidden></p>
+      <nav id="pages" class="images-pages" aria-label="History pages" hidden>
+        <button id="page-prev" class="cr-button" type="button">Previous</button>
+        <span id="page-info" aria-current="page"></span>
+        <button id="page-next" class="cr-button" type="button">Next</button>
+      </nav>
     </section>
+
+    <section id="panel-models" class="images-models" role="tabpanel" aria-labelledby="tab-models" hidden>
+      <p id="models-intro" class="muted"></p>
+      <ul id="models" class="images-model-list"></ul>
+    </section>
+
+    <dialog id="viewer" class="images-viewer" aria-label="Image">
+      <div class="images-viewer-stage"><img id="viewer-image" alt=""></div>
+      <div class="images-info">
+        <p class="images-prompt js-prompt"></p>
+        <p class="muted js-meta"></p>
+        <div class="images-row">
+          <button class="cr-button js-send" type="button" hidden>Send to media library</button>
+          <button class="cr-button js-reuse" type="button">Use these settings</button>
+          <button id="viewer-close" class="cr-button" type="button">Close</button>
+        </div>
+        <p class="muted images-status js-status"></p>
+      </div>
+    </dialog>
   </main>
 </body>
 </html>

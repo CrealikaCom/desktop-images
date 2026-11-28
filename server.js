@@ -8,7 +8,7 @@ import {
   accessToken, acquireEngine, EngineUnavailable, launcherGet, listEngines, preferences, preferencesMeta, readEnv, readJson, releaseEngine,
   sendJson, sendText, serve, servicesRoute, serveUiCore, setPreferences,
 } from './lib/crealika-service.js';
-import { createGenerator, GenerationError, isImageName, listImages, updateInfo } from './src/generator.js';
+import { createGallery, createGenerator, GenerationError, isImageName, SIZE } from './src/generator.js';
 import { MediaError, mediaUrl, uploadImage } from './src/media.js';
 import { createModels, ModelsError } from './src/models.js';
 
@@ -24,6 +24,8 @@ const models = createModels({
   dir: engineInfo?.models ?? path.join(cfg.modelsDir ?? path.join(cfg.home, 'models'), ENGINE),
   stateFile: path.join(cfg.dataDir, 'models-verified.json'),
 });
+await models.makeFolders().catch(() => {});
+const gallery = createGallery(cfg.outputDir);
 let held = false;
 const generator = createGenerator({
   catalog,
@@ -86,6 +88,7 @@ async function route(req, res, url) {
       download: modelState.download,
       modelsDir: modelState.dir,
       sizes: catalog.sizes.map(([width, height]) => ({ width, height })),
+      sizeLimits: SIZE,
       generation: generator.current(),
     });
   }
@@ -104,7 +107,8 @@ async function route(req, res, url) {
   if (pathname === '/api/generate' && req.method === 'POST') {
     const body = await readJson(req);
     return sendJson(res, 202, await generator.submit({
-      prompt: body.prompt, model: body.model, turbo: body.turbo, width: body.width, height: body.height, seed: body.seed,
+      prompt: body.prompt, model: body.model, lora: body.lora, steps: body.steps, cfg: body.cfg,
+      width: body.width, height: body.height, seed: body.seed,
     }));
   }
   if (pathname === '/api/generate/cancel' && req.method === 'POST') {
@@ -117,7 +121,12 @@ async function route(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
   if (pathname === '/api/images' && req.method === 'GET') {
-    return sendJson(res, 200, { images: await listImages(cfg.outputDir), dir: cfg.outputDir });
+    const q = url.searchParams;
+    const int = (name, fallback, max) => Math.min(max, Math.max(0, Number.parseInt(q.get(name) ?? '', 10) || fallback));
+    const page = await gallery.list({
+      offset: int('offset', 0, Number.MAX_SAFE_INTEGER), limit: int('limit', 48, 500), q: (q.get('q') ?? '').slice(0, 200), model: q.get('model') ?? '',
+    });
+    return sendJson(res, 200, { ...page, dir: cfg.outputDir });
   }
   m = /^\/api\/images\/([^/]+)$/.exec(pathname);
   if (m && req.method === 'GET') {
@@ -136,7 +145,7 @@ async function route(req, res, url) {
     if (!base) throw new MediaError(403, 'no_media', 'Sign in with Crealika ID in Crealika Desktop to use the media library');
     const bytes = await fs.readFile(path.join(cfg.outputDir, name)).catch(() => null);
     if (!bytes) return sendJson(res, 404, { error: 'not_found' });
-    const info = (await listImages(cfg.outputDir, Infinity)).find((x) => x.name === name) ?? { name };
+    const info = (await gallery.get(name)) ?? { name };
     const asset = await uploadImage({
       base,
       token: () => accessToken(cfg, base),
@@ -145,11 +154,11 @@ async function route(req, res, url) {
       title: (info.prompt ?? name).slice(0, 120),
       metadata: {
         generator: 'Crealika Desktop Images',
-        prompt: info.prompt, model: info.modelName ?? info.model, turbo: info.turbo, seed: info.seed,
-        width: info.width, height: info.height, steps: info.steps, cfg: info.cfg,
+        prompt: info.prompt, model: info.modelName ?? info.model, seed: info.seed, width: info.width, height: info.height,
+        steps: info.steps, cfg: info.cfg, lora: info.lora, speed: info.speed, quality: info.quality,
       },
     });
-    const updated = await updateInfo(cfg.outputDir, name, { media: { assetId: asset.id, at: new Date().toISOString() } });
+    const updated = await gallery.update(name, { media: { assetId: asset.id, at: new Date().toISOString() } });
     return sendJson(res, 201, { image: updated });
   }
   return sendText(res, 404, 'not found');

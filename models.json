@@ -71,8 +71,14 @@
       "source": "https://huggingface.co/Tongyi-MAI/Z-Image",
       "recipe": "z-image",
       "components": { "diffusion_model": "z-image", "llm": "qwen3-4b", "vae": "flux1-vae" },
-      "normal": { "steps": 25, "cfg": 4, "sampler": "euler" },
-      "turbo": { "lora": "z-image-turbo-lora", "strength": 1, "steps": 8, "cfg": 1, "sampler": "euler" }
+      "featured": true,
+      "sampler": "euler",
+      "lora": "z-image-turbo-lora",
+      "presets": {
+        "slow": { "cfg": 4, "steps": [25, 35, 50] },
+        "normal": { "cfg": 2.5, "steps": [12, 20, 30] },
+        "fast": { "cfg": 1, "steps": [6, 8, 12] }
+      }
     },
     {
       "id": "moss-image",
@@ -80,8 +86,15 @@
       "source": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT",
       "recipe": "moss-image-sft",
       "components": { "diffusion_model": "moss-image-sft", "llm": "qwen3.5-9b", "tokenizer": "qwen3.5-tokenizer", "vae": "flux2-vae" },
-      "normal": { "steps": 20, "cfg": 3, "flowShift": 5, "sampler": "euler" },
-      "turbo": { "lora": "moss-image-turbo-lora", "strength": 1, "steps": 8, "cfg": 1, "flowShift": 5, "sampler": "euler" }
+      "featured": true,
+      "sampler": "euler",
+      "flowShift": 5,
+      "lora": "moss-image-turbo-lora",
+      "presets": {
+        "slow": { "cfg": 3, "steps": [20, 35, 50] },
+        "normal": { "cfg": 2, "steps": [12, 20, 30] },
+        "fast": { "cfg": 1, "steps": [6, 8, 12] }
+      }
     }
   ],
   "sizes": [[1024, 1024], [1152, 896], [896, 1152], [1216, 832], [832, 1216], [1344, 768], [768, 1344]]
