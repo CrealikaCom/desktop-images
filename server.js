@@ -10,6 +10,7 @@ import {
 } from './lib/crealika-service.js';
 import { createGallery, createGenerator, GenerationError, isImageName, SIZE } from './src/generator.js';
 import { MediaError, mediaUrl, uploadImage } from './src/media.js';
+import { createMediaCheck, MediaCheckError } from './src/media-check.js';
 import { createModels, ModelsError } from './src/models.js';
 
 const cfg = readEnv();
@@ -38,13 +39,23 @@ const generator = createGenerator({
   },
 });
 
+const mediaCheckManifest = process.env.CREALIKA_MEDIA_CHECK_MANIFEST
+  ? JSON.parse(await fs.readFile(process.env.CREALIKA_MEDIA_CHECK_MANIFEST, 'utf8'))
+  : null;
+const mediaCheck = createMediaCheck({
+  dir: path.join(cfg.dataDir, 'media-check'),
+  stateFile: path.join(cfg.dataDir, 'media-check-verified.json'),
+  ...(mediaCheckManifest ? { assets: mediaCheckManifest.assets, threshold: mediaCheckManifest.threshold } : {}),
+});
+
 const STATIC = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/media-check.js': ['public/media-check.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
 };
 
-const ERRORS = [GenerationError, MediaError];
+const ERRORS = [GenerationError, MediaError, MediaCheckError];
 
 serve(cfg, async (req, res, url) => {
   try {
@@ -70,7 +81,7 @@ async function route(req, res, url) {
     if (pathname === '/') body = String(body).replace('<!--preferences-->', preferencesMeta(await preferences(cfg)));
     res.writeHead(200, {
       'content-type': file[1],
-      'content-security-policy': "default-src 'self'; style-src 'self'; img-src 'self' blob:",
+      'content-security-policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; worker-src 'self' blob:",
     });
     return res.end(body);
   }
@@ -136,6 +147,16 @@ async function route(req, res, url) {
     if (!bytes) return sendText(res, 404, 'not found');
     res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000, immutable' });
     return res.end(bytes);
+  }
+  if (pathname === '/api/media-check/ensure' && req.method === 'POST') {
+    return sendJson(res, 200, await mediaCheck.ensure());
+  }
+  m = /^\/api\/media-check\/assets\/([a-z0-9._-]+)$/.exec(pathname);
+  if (m && req.method === 'GET') {
+    const asset = await mediaCheck.readAsset(m[1]);
+    if (!asset) return sendText(res, 404, 'not found');
+    res.writeHead(200, { 'content-type': asset.mime, 'cache-control': 'private, max-age=31536000, immutable' });
+    return res.end(asset.bytes);
   }
   m = /^\/api\/images\/([^/]+)\/media$/.exec(pathname);
   if (m && req.method === 'POST') {

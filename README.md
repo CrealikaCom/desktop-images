@@ -51,6 +51,14 @@ Basic speed and quality they come from), size, seed, time and, once sent, the me
 id. The History tab pages through them, filtered by words of the prompt and by model. The media library gets the PNG with the same details as
 metadata, through its public address with an access token issued for it.
 
+Local image generation is never filtered. When a signed-in user sends an image to the Crealika
+media library, the page runs a client-side pre-upload check in WebAssembly so high-confidence
+disallowed images are rejected before uploading bytes. On the first upload, the service downloads
+and SHA-256-verifies the ONNX model ([Marqo/nsfw-image-detection-384](https://huggingface.co/Marqo/nsfw-image-detection-384),
+Apache-2.0) and the [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) WASM runtime (MIT)
+into `<home>/data/images/media-check/`. If the local check cannot run, the upload proceeds and the
+Crealika media library still performs authoritative server-side moderation.
+
 ## Layout
 
 ```
@@ -60,9 +68,10 @@ server.js               service HTTP server: page and /api/...
 src/models.js           which files are on disk, downloading and checking them
 src/generator.js        generation through sd-server, the output files
 src/media.js            sending an image to the media library
+src/media-check.js      on-demand download and SHA-256 verification of pre-upload check assets
 lib/crealika-service.js Crealika Desktop service glue (same as in the template service)
 vendor/crealika-ui-core copy of Crealika UI core (scripts/sync-ui-core.js)
-public/                 service page
+public/                 service page (including public/media-check.js)
 test/                   unit tests and the service started with a fake host, engine and media library
 scripts/                Crealika UI core sync, release archive
 .github/workflows/      tests, and releases for v<version> tags

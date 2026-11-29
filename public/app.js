@@ -1,6 +1,7 @@
 // Images page: Generate (the form, the current generation, recent images), History (all images,
 // filtered and paged) and Models (downloading models, models the user adds themselves).
 import { applyTheme, createBusy, createSlider, mountAppHeader, showToast } from '/crealika-ui-core/crealika-ui.js';
+import { checkImageBeforeUpload } from './media-check.js';
 
 const $ = (id) => document.getElementById(id);
 let state = null;
@@ -383,17 +384,28 @@ function fillInfo(root, info) {
 async function sendToMedia(root) {
   const name = root.dataset.name;
   const send = root.querySelector('.js-send');
+  const status = root.querySelector('.js-status');
+  const setStatus = (text) => {
+    if (root.dataset.name === name) status.textContent = text;
+  };
   send.disabled = true;
-  root.querySelector('.js-status').textContent = 'Sending…';
   try {
+    const img = root === $('viewer') ? $('viewer-image') : $('result').querySelector('img');
+    const check = await checkImageBeforeUpload(img, { onStatus: setStatus });
+    if (check.blocked) {
+      setStatus('This image cannot be sent to the Crealika media library (blocked by content filter)');
+      if (root.dataset.name === name) send.disabled = false;
+      return;
+    }
+    setStatus('Sending…');
     const { image } = await api(`/api/images/${encodeURIComponent(name)}/media`, { method: 'POST' });
     images = images.map((x) => (x.name === name ? image : x));
     archive.replace(image);
     if (root.dataset.name === name) fillInfo(root, image);
     showToast('Sent to the media library');
   } catch (err) {
-    root.querySelector('.js-status').textContent = err.message;
-    send.disabled = false;
+    setStatus(err.message);
+    if (root.dataset.name === name) send.disabled = false;
   }
 }
 

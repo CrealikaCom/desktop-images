@@ -15,7 +15,13 @@ const secret = 'test-secret-0123456789';
 const ISSUER = 'http://127.0.0.1/auth';
 // The smallest PNG: 1×1 transparent.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
-const blobs = { 'dit.gguf': Buffer.alloc(4000, 1), 'te.gguf': Buffer.alloc(3000, 2), 'vae.safetensors': Buffer.alloc(2000, 3), 'lora.safetensors': Buffer.alloc(1000, 4) };
+const blobs = {
+  'dit.gguf': Buffer.alloc(4000, 1),
+  'te.gguf': Buffer.alloc(3000, 2),
+  'vae.safetensors': Buffer.alloc(2000, 3),
+  'lora.safetensors': Buffer.alloc(1000, 4),
+  'marqo-384.onnx': Buffer.from('fake-marqo-onnx'),
+};
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
 let tmp, files, host, sd, child, base, cookie;
@@ -25,6 +31,7 @@ const imgGen = [];
 const mediaCalls = [];
 let jobPolls = 0;
 let failNext = false;
+let rejectNextMedia = false;
 
 function listen(server) {
   return new Promise((r) => server.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${server.address().port}`)));
@@ -57,6 +64,11 @@ before(async () => {
     }
     if (req.url === '/api/v1/uploads/up1/complete' && req.method === 'POST') {
       mediaCalls.push({ step: 'complete', auth, body: JSON.parse(await body(req)) });
+      if (rejectNextMedia) {
+        rejectNextMedia = false;
+        res.writeHead(422, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'content_blocked' }));
+      }
       res.writeHead(201, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ id: 'asset-1', title: 'x' }));
     }
@@ -74,6 +86,17 @@ before(async () => {
       presets: { slow: { cfg: 4, steps: [20, 30, 40] }, normal: { cfg: 2, steps: [10, 15, 20] }, fast: { cfg: 1, steps: [6, 8, 12] } },
     }],
     sizes: [[1024, 1024], [1216, 832]],
+  }));
+  const mediaCheckManifest = path.join(tmp, 'media-check.json');
+  await fs.writeFile(mediaCheckManifest, JSON.stringify({
+    threshold: 0.9,
+    assets: [{
+      name: 'marqo-384.onnx',
+      mime: 'application/octet-stream',
+      url: `${filesUrl}/files/marqo-384.onnx`,
+      size: blobs['marqo-384.onnx'].length,
+      sha256: sha(blobs['marqo-384.onnx']),
+    }],
   }));
 
   // sd-server: native API with a key; a job is generating on the first poll, done on the second.
@@ -152,6 +175,7 @@ before(async () => {
       CREALIKA_LAUNCHER_TOKEN: 'launcher-token',
       CREALIKA_SERVICE_SECRET: secret,
       CREALIKA_IMAGES_CATALOG: catalogFile,
+      CREALIKA_MEDIA_CHECK_MANIFEST: mediaCheckManifest,
       CREALIKA_MEDIA_URL: filesUrl,
     },
   });
@@ -317,6 +341,30 @@ test('an image goes to the media library with a token issued for it, in parts', 
   assert.equal(complete.body.metadata.seed, 42);
   // Kept next to the image, so the page shows it is already in the library.
   assert.equal(JSON.parse(await fs.readFile(path.join(tmp, 'output', fox.name.replace('.png', '.json')), 'utf8')).media.assetId, 'asset-1');
+
+  const cat = images.find((x) => x.prompt === 'a cat');
+  rejectNextMedia = true;
+  const blocked = await post(`/api/images/${cat.name}/media`);
+  assert.equal(blocked.status, 422);
+  assert.equal((await blocked.json()).error, 'content_blocked');
+  assert.equal(JSON.parse(await fs.readFile(path.join(tmp, 'output', cat.name.replace('.png', '.json')), 'utf8')).media, null);
+});
+
+test('media check assets are downloaded on demand and served only after verification', async () => {
+  const script = await get('/media-check.js');
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get('content-security-policy'), /'wasm-unsafe-eval'/);
+  assert.equal((await get('/api/media-check/assets/marqo-384.onnx')).status, 404);
+
+  const ensured = await post('/api/media-check/ensure');
+  assert.equal(ensured.status, 200);
+  assert.deepEqual(await ensured.json(), { ready: true, threshold: 0.9 });
+
+  const asset = await get('/api/media-check/assets/marqo-384.onnx');
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get('content-type'), 'application/octet-stream');
+  assert.deepEqual(Buffer.from(await asset.arrayBuffer()), blobs['marqo-384.onnx']);
+  assert.equal((await get('/api/media-check/assets/..%2Fmedia-check-verified.json')).status, 404);
 });
 
 test('releasing the engine hands it back to the host', async () => {

@@ -11,5 +11,7 @@ Project Authors, licensed under the SIL Open Font License, Version 1.1
 The Crealika name and the logo files in vendor/crealika-ui-core/brand/ are not
 licensed under the Apache License. See TRADEMARKS.md.
 
-The image models are not part of this repository. The service downloads them
-from their authors' pages on request; each keeps its own license (see README.md).
+The image models and optional media library pre-upload check assets (ONNX model
+and ONNX Runtime Web WASM files) are not part of this repository. The service
+downloads them from their authors' pages on request; each keeps its own license
+(see README.md).

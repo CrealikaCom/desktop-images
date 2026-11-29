@@ -28,7 +28,15 @@ export async function uploadImage({ base, token, bytes, filename, title, metadat
   const call = async (pathname, init) => {
     const res = await fetch(new URL(pathname, base), { ...init, headers: { ...auth, ...init.headers }, signal: AbortSignal.timeout(120000) });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new MediaError(502, 'media', `media library: ${body.error ?? `HTTP ${res.status}`}`);
+    if (!res.ok) {
+      if (res.status === 422 && body.error === 'content_blocked') {
+        throw new MediaError(422, 'content_blocked', 'This image cannot be sent to the Crealika media library (blocked by content filter)');
+      }
+      if (res.status === 503 && body.error === 'moderation_unavailable') {
+        throw new MediaError(503, 'moderation_unavailable', 'The media library content check is temporarily unavailable. Try again later.');
+      }
+      throw new MediaError(502, 'media', `media library: ${body.error ?? `HTTP ${res.status}`}`);
+    }
     return body;
   };
   const sha256 = createHash('sha256').update(bytes).digest('hex');
