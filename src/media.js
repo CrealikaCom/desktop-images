@@ -21,10 +21,13 @@ export function mediaUrl(session, env = process.env) {
 }
 
 // token(): { access_token } for the media library, or null. Returns the created asset.
-export async function uploadImage({ base, token, bytes, filename, title, metadata }) {
+export async function uploadImage({ base, token, bytes, filename, title, metadata, clientVersion }) {
   const t = await token();
   if (!t) throw new MediaError(401, 'sign_in', 'Sign in again in Crealika Desktop to use the media library');
-  const auth = { authorization: `Bearer ${t.access_token}` };
+  const auth = {
+    authorization: `Bearer ${t.access_token}`,
+    ...(clientVersion ? { 'user-agent': `CrealikaDesktopImages/${clientVersion}` } : {}),
+  };
   const call = async (pathname, init) => {
     const res = await fetch(new URL(pathname, base), { ...init, headers: { ...auth, ...init.headers }, signal: AbortSignal.timeout(120000) });
     const body = await res.json().catch(() => ({}));

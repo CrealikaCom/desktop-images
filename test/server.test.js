@@ -63,7 +63,7 @@ before(async () => {
       return res.end('{}');
     }
     if (req.url === '/api/v1/uploads/up1/complete' && req.method === 'POST') {
-      mediaCalls.push({ step: 'complete', auth, body: JSON.parse(await body(req)) });
+      mediaCalls.push({ step: 'complete', auth, ua: req.headers['user-agent'], body: JSON.parse(await body(req)) });
       if (rejectNextMedia) {
         rejectNextMedia = false;
         res.writeHead(422, { 'content-type': 'application/json' });
@@ -339,6 +339,8 @@ test('an image goes to the media library with a token issued for it, in parts', 
   const complete = mediaCalls.find((c) => c.step === 'complete');
   assert.equal(complete.body.metadata.prompt, 'a fox in snow');
   assert.equal(complete.body.metadata.seed, 42);
+  assert.match(complete.body.metadata.generatorVersion, /^\d+\.\d+\.\d+/);
+  assert.equal(complete.ua, `CrealikaDesktopImages/${complete.body.metadata.generatorVersion}`);
   // Kept next to the image, so the page shows it is already in the library.
   assert.equal(JSON.parse(await fs.readFile(path.join(tmp, 'output', fox.name.replace('.png', '.json')), 'utf8')).media.assetId, 'asset-1');
 

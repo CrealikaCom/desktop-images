@@ -15,6 +15,7 @@ import { createModels, ModelsError } from './src/models.js';
 
 const cfg = readEnv();
 const here = path.dirname(fileURLToPath(import.meta.url));
+const manifest = JSON.parse(await fs.readFile(path.join(here, 'crealika-service.json'), 'utf8'));
 const ENGINE = 'sd';
 // CREALIKA_IMAGES_CATALOG: another models.json, for trying other model files during development.
 const catalog = JSON.parse(await fs.readFile(process.env.CREALIKA_IMAGES_CATALOG || path.join(here, 'models.json'), 'utf8'));
@@ -173,8 +174,10 @@ async function route(req, res, url) {
       bytes,
       filename: name,
       title: (info.prompt ?? name).slice(0, 120),
+      clientVersion: manifest.version,
       metadata: {
         generator: 'Crealika Desktop Images',
+        generatorVersion: manifest.version,
         prompt: info.prompt, model: info.modelName ?? info.model, seed: info.seed, width: info.width, height: info.height,
         steps: info.steps, cfg: info.cfg, lora: info.lora, speed: info.speed, quality: info.quality,
       },
