@@ -1,7 +1,7 @@
 {
   "id": "images",
   "name": "Images",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Generate images on your computer.",
   "runtime": "node",
   "entry": "server.js",
