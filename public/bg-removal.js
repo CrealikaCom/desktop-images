@@ -1,5 +1,6 @@
-// Client-side background removal using BEN3 (PramaLLC/BEN3, MIT) in ONNX Runtime Web
-// (WebGPU with WASM fallback, running inside a Web Worker so the UI stays responsive).
+// Client-side background removal using BEN3 (PramaLLC/BEN3, MIT) in ONNX Runtime Web.
+// Uses WebGPU directly on the main thread when available (async GPU execution, <1s on discrete GPUs),
+// falling back to a dedicated Web Worker with WASM when no WebGPU adapter is available.
 // Resizes the generated image to 1024x1024 with ImageNet normalization, runs ben3.onnx to predict
 // the foreground alpha matte, scales the matte back to the original image dimensions, and applies
 // it to the original RGB pixels without altering their colors.
@@ -7,6 +8,11 @@
 export const INPUT_SIZE = 1024;
 export const IMAGENET_MEAN = [0.485, 0.456, 0.406];
 export const IMAGENET_STD = [0.229, 0.224, 0.225];
+
+let webgpuRuntime = null;
+let webgpuSession = null;
+let webgpuChecked = false;
+let webgpuAvailable = false;
 
 let worker = null;
 let nextRequestId = 1;
@@ -60,6 +66,37 @@ export function applyAlphaMask(rgbRgba, alphaRgba) {
   return out;
 }
 
+async function hasWebGpu() {
+  if (webgpuChecked) return webgpuAvailable;
+  webgpuChecked = true;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.gpu) {
+      webgpuAvailable = Boolean(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
+    }
+  } catch {
+    webgpuAvailable = false;
+  }
+  return webgpuAvailable;
+}
+
+async function runBen3WebGpu(tensorData, size, onStatus) {
+  if (!webgpuSession) {
+    onStatus?.('Loading BEN3 model (GPU)…');
+    const ort = await import('/api/bg-removal/assets/ort.webgpu.min.mjs');
+    ort.env.wasm.wasmPaths = '/api/bg-removal/assets/';
+    ort.env.wasm.numThreads = 1;
+    webgpuSession = await ort.InferenceSession.create('/api/bg-removal/assets/ben3.onnx', {
+      executionProviders: ['webgpu'],
+    });
+    webgpuRuntime = ort;
+  }
+  onStatus?.('Removing background (GPU)…');
+  const inputName = webgpuSession.inputNames[0];
+  const tensor = new webgpuRuntime.Tensor('float32', tensorData, [1, 3, size, size]);
+  const outputs = await webgpuSession.run({ [inputName]: tensor });
+  return outputs[webgpuSession.outputNames[0]].data;
+}
+
 function getWorker() {
   if (worker) return worker;
   worker = new Worker('/bg-removal-worker.js', { type: 'module' });
@@ -85,12 +122,25 @@ function getWorker() {
   return worker;
 }
 
-function runBen3InWorker(tensorData, size = INPUT_SIZE, onStatus) {
+function runBen3InWorker(tensorData, size, onStatus) {
   return new Promise((resolve, reject) => {
     const id = nextRequestId++;
     pending.set(id, { resolve, reject, onStatus });
     getWorker().postMessage({ id, tensorData, size }, [tensorData.buffer]);
   });
+}
+
+async function runBen3(tensorData, size, onStatus) {
+  if (await hasWebGpu()) {
+    try {
+      return await runBen3WebGpu(tensorData, size, onStatus);
+    } catch (err) {
+      console.warn('[bg-removal] WebGPU failed, falling back to CPU WASM worker:', err);
+      webgpuSession = null;
+      webgpuAvailable = false;
+    }
+  }
+  return runBen3InWorker(tensorData, size, onStatus);
 }
 
 function makeCanvas(width, height) {
@@ -135,7 +185,7 @@ export async function removeImageBackground(imageUrl, { onStatus } = {}) {
     const inputRgba = inputCtx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
 
     const tensorData = preprocessBen3RgbaToNchw(inputRgba, INPUT_SIZE, INPUT_SIZE);
-    const maskData = await runBen3InWorker(tensorData, INPUT_SIZE, onStatus);
+    const maskData = await runBen3(tensorData, INPUT_SIZE, onStatus);
 
     // Put the 1024x1024 alpha matte on a canvas and resize it back to the original image dimensions.
     const maskCanvas = makeCanvas(INPUT_SIZE, INPUT_SIZE);
