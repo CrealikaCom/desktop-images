@@ -22,20 +22,20 @@ export const ORT_WEBGPU_ASSETS = [
     sha256: '329cd956772397a1aedd668e911195d39afefb182f6fc14aafa4f08ac8d8f379',
   },
   {
-    name: 'ort-wasm-simd-threaded.jsep.mjs',
+    name: 'ort-wasm-simd-threaded.asyncify.mjs',
     mime: 'text/javascript; charset=utf-8',
     license: 'MIT',
-    url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.jsep.mjs',
-    size: 47250,
-    sha256: '7838b4b2e77d6f1a739cd0de800e7f18a089328b365e6af4d416a88a94fd7fd3',
+    url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.mjs',
+    size: 53457,
+    sha256: '59cf781530e1a16df2a291d78798e3ec1152467edaec402d6f9599d85047c302',
   },
   {
-    name: 'ort-wasm-simd-threaded.jsep.wasm',
+    name: 'ort-wasm-simd-threaded.asyncify.wasm',
     mime: 'application/wasm',
     license: 'MIT',
-    url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.jsep.wasm',
-    size: 29520971,
-    sha256: '5ab8361783822d02a57d1e97cf2514bceb451a628f2b29ae0d7b6e618201ff8f',
+    url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm',
+    size: 28747738,
+    sha256: 'ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec',
   },
 ];
 
