@@ -64,9 +64,13 @@ function getWorker() {
   if (worker) return worker;
   worker = new Worker('/bg-removal-worker.js', { type: 'module' });
   worker.addEventListener('message', (event) => {
-    const { id, mask, error } = event.data;
+    const { id, status, mask, error } = event.data;
     const req = pending.get(id);
     if (!req) return;
+    if (status) {
+      req.onStatus?.(status);
+      return;
+    }
     pending.delete(id);
     if (error) req.reject(new Error(error));
     else req.resolve(mask);
@@ -81,10 +85,10 @@ function getWorker() {
   return worker;
 }
 
-function runBen3InWorker(tensorData, size = INPUT_SIZE) {
+function runBen3InWorker(tensorData, size = INPUT_SIZE, onStatus) {
   return new Promise((resolve, reject) => {
     const id = nextRequestId++;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, onStatus });
     getWorker().postMessage({ id, tensorData, size }, [tensorData.buffer]);
   });
 }
@@ -131,7 +135,7 @@ export async function removeImageBackground(imageUrl, { onStatus } = {}) {
     const inputRgba = inputCtx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
 
     const tensorData = preprocessBen3RgbaToNchw(inputRgba, INPUT_SIZE, INPUT_SIZE);
-    const maskData = await runBen3InWorker(tensorData, INPUT_SIZE);
+    const maskData = await runBen3InWorker(tensorData, INPUT_SIZE, onStatus);
 
     // Put the 1024x1024 alpha matte on a canvas and resize it back to the original image dimensions.
     const maskCanvas = makeCanvas(INPUT_SIZE, INPUT_SIZE);

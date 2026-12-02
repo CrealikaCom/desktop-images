@@ -107,6 +107,8 @@ async function route(req, res, url) {
     res.writeHead(200, {
       'content-type': file[1],
       'content-security-policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; worker-src 'self' blob:",
+      'cross-origin-opener-policy': 'same-origin',
+      'cross-origin-embedder-policy': 'require-corp',
     });
     return res.end(body);
   }
@@ -192,7 +194,11 @@ async function route(req, res, url) {
   if (m && req.method === 'GET') {
     const asset = await bgRemoval.readAsset(m[1]);
     if (!asset) return sendText(res, 404, 'not found');
-    res.writeHead(200, { 'content-type': asset.mime, 'cache-control': 'private, max-age=31536000, immutable' });
+    res.writeHead(200, {
+      'content-type': asset.mime,
+      'cache-control': 'private, max-age=31536000, immutable',
+      'cross-origin-resource-policy': 'same-origin',
+    });
     return res.end(asset.bytes);
   }
   m = /^\/api\/images\/([^/]+)\/transparent$/.exec(pathname);
