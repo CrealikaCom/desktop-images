@@ -386,6 +386,8 @@ test('background removal assets and transparent PNG replacement work end to end'
   const script = await get('/bg-removal.js');
   assert.equal(script.status, 200);
   assert.match(script.headers.get('content-security-policy'), /'wasm-unsafe-eval'/);
+  const workerScript = await get('/bg-removal-worker.js');
+  assert.equal(workerScript.status, 200);
   assert.equal((await get('/api/bg-removal/assets/ben3.onnx')).status, 404);
 
   const ensured = await post('/api/bg-removal/ensure');

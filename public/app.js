@@ -228,7 +228,9 @@ function renderSettings() {
     if (document.activeElement !== $(k)) $(k).value = String(v[k]);
   }
   $('advanced-reset').disabled = !locked;
-  $('transparent-bg').checked = Boolean(settings.transparentBackground);
+  const transparent = Boolean(settings.transparentBackground);
+  $('transparent-bg').checked = transparent;
+  $('transparent-bg-adv').checked = transparent;
   renderSizeHint();
 }
 
@@ -310,10 +312,14 @@ $('size').addEventListener('change', () => {
 $('seed-clear').addEventListener('click', () => {
   $('seed').value = '';
 });
-$('transparent-bg').addEventListener('change', () => {
-  settings.transparentBackground = $('transparent-bg').checked;
-  saveSettings();
-});
+for (const id of ['transparent-bg', 'transparent-bg-adv']) {
+  $(id).addEventListener('change', (e) => {
+    settings.transparentBackground = e.target.checked;
+    $('transparent-bg').checked = settings.transparentBackground;
+    $('transparent-bg-adv').checked = settings.transparentBackground;
+    saveSettings();
+  });
+}
 
 // ---- the form ----
 

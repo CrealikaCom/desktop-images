@@ -1,4 +1,5 @@
-// Client-side background removal using BEN3 (PramaLLC/BEN3, MIT) in ONNX Runtime Web (WASM).
+// Client-side background removal using BEN3 (PramaLLC/BEN3, MIT) in ONNX Runtime Web
+// (WebGPU with WASM fallback, running inside a Web Worker so the UI stays responsive).
 // Resizes the generated image to 1024x1024 with ImageNet normalization, runs ben3.onnx to predict
 // the foreground alpha matte, scales the matte back to the original image dimensions, and applies
 // it to the original RGB pixels without altering their colors.
@@ -7,8 +8,9 @@ export const INPUT_SIZE = 1024;
 export const IMAGENET_MEAN = [0.485, 0.456, 0.406];
 export const IMAGENET_STD = [0.229, 0.224, 0.225];
 
-let cachedRuntime = null;
-let cachedSession = null;
+let worker = null;
+let nextRequestId = 1;
+const pending = new Map();
 
 // Convert an RGBA pixel buffer into a [1, 3, H, W] Float32Array normalized with ImageNet stats.
 export function preprocessBen3RgbaToNchw(rgba, width = INPUT_SIZE, height = INPUT_SIZE) {
@@ -58,17 +60,33 @@ export function applyAlphaMask(rgbRgba, alphaRgba) {
   return out;
 }
 
-async function loadSession() {
-  if (cachedSession) return { ort: cachedRuntime, session: cachedSession };
-  const ort = await import('/api/bg-removal/assets/ort.wasm.min.mjs');
-  ort.env.wasm.wasmPaths = '/api/bg-removal/assets/';
-  ort.env.wasm.numThreads = 1;
-  const session = await ort.InferenceSession.create('/api/bg-removal/assets/ben3.onnx', {
-    executionProviders: ['wasm'],
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker('/bg-removal-worker.js', { type: 'module' });
+  worker.addEventListener('message', (event) => {
+    const { id, mask, error } = event.data;
+    const req = pending.get(id);
+    if (!req) return;
+    pending.delete(id);
+    if (error) req.reject(new Error(error));
+    else req.resolve(mask);
   });
-  cachedRuntime = ort;
-  cachedSession = session;
-  return { ort, session };
+  worker.addEventListener('error', (event) => {
+    const err = new Error(event.message || 'Background removal worker crashed');
+    for (const req of pending.values()) req.reject(err);
+    pending.clear();
+    worker?.terminate();
+    worker = null;
+  });
+  return worker;
+}
+
+function runBen3InWorker(tensorData, size = INPUT_SIZE) {
+  return new Promise((resolve, reject) => {
+    const id = nextRequestId++;
+    pending.set(id, { resolve, reject });
+    getWorker().postMessage({ id, tensorData, size }, [tensorData.buffer]);
+  });
 }
 
 function makeCanvas(width, height) {
@@ -105,7 +123,6 @@ export async function removeImageBackground(imageUrl, { onStatus } = {}) {
     const origH = bitmap.height;
 
     onStatus?.('Removing background…');
-    const { ort, session } = await loadSession();
 
     // Downscale/resize to 1024x1024 for BEN3 inference.
     const inputCanvas = makeCanvas(INPUT_SIZE, INPUT_SIZE);
@@ -114,10 +131,7 @@ export async function removeImageBackground(imageUrl, { onStatus } = {}) {
     const inputRgba = inputCtx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
 
     const tensorData = preprocessBen3RgbaToNchw(inputRgba, INPUT_SIZE, INPUT_SIZE);
-    const inputName = session.inputNames[0];
-    const tensor = new ort.Tensor('float32', tensorData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
-    const outputs = await session.run({ [inputName]: tensor });
-    const maskData = outputs[session.outputNames[0]].data;
+    const maskData = await runBen3InWorker(tensorData, INPUT_SIZE);
 
     // Put the 1024x1024 alpha matte on a canvas and resize it back to the original image dimensions.
     const maskCanvas = makeCanvas(INPUT_SIZE, INPUT_SIZE);

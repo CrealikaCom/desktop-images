@@ -9,9 +9,35 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { ORT_WASM_ASSETS } from './media-check.js';
 
 export const BEN3_MODEL_NAME = 'ben3.onnx';
+
+export const ORT_WEBGPU_ASSETS = [
+  {
+    name: 'ort.webgpu.min.mjs',
+    mime: 'text/javascript; charset=utf-8',
+    license: 'MIT',
+    url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs',
+    size: 70742,
+    sha256: '329cd956772397a1aedd668e911195d39afefb182f6fc14aafa4f08ac8d8f379',
+  },
+  {
+    name: 'ort-wasm-simd-threaded.jsep.mjs',
+    mime: 'text/javascript; charset=utf-8',
+    license: 'MIT',
+    url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.jsep.mjs',
+    size: 47250,
+    sha256: '7838b4b2e77d6f1a739cd0de800e7f18a089328b365e6af4d416a88a94fd7fd3',
+  },
+  {
+    name: 'ort-wasm-simd-threaded.jsep.wasm',
+    mime: 'application/wasm',
+    license: 'MIT',
+    url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.jsep.wasm',
+    size: 29520971,
+    sha256: '5ab8361783822d02a57d1e97cf2514bceb451a628f2b29ae0d7b6e618201ff8f',
+  },
+];
 
 export const BG_REMOVAL_ASSETS = [
   {
@@ -22,7 +48,7 @@ export const BG_REMOVAL_ASSETS = [
     size: 434057333,
     sha256: '798ff57f5cd8eef08eb8475f663369644ace44af14e2f3f261146e2322379af2',
   },
-  ...ORT_WASM_ASSETS,
+  ...ORT_WEBGPU_ASSETS,
 ];
 
 export class BgRemovalError extends Error {

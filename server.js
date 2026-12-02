@@ -63,6 +63,7 @@ const STATIC = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
   '/bg-removal.js': ['public/bg-removal.js', 'text/javascript; charset=utf-8'],
+  '/bg-removal-worker.js': ['public/bg-removal-worker.js', 'text/javascript; charset=utf-8'],
   '/media-check.js': ['public/media-check.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
 };
