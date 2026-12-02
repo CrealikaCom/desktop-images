@@ -8,6 +8,7 @@ import { presetOf } from './models.js';
 
 const NAME_RE = /^[0-9TZ-]{20,40}-[0-9]{1,10}\.png$/;
 const MAX_PROMPT = 4000;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 // Image size: each side from 512 px in steps of 16, at most 4 megapixels in all. The real limit is
 // the video memory; a size that does not fit fails in the engine and the page shows its error.
 export const SIZE = Object.freeze({ min: 512, max: 4096, step: 16, pixels: 4 * 1024 * 1024 });
@@ -80,7 +81,13 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
     let seed = input.seed;
     if (seed === undefined || seed === null || seed === '') seed = randomInt(0, 2 ** 31 - 1);
     if (!Number.isInteger(seed) || seed < 0 || seed >= 2 ** 31) throw new GenerationError(400, 'bad_seed', 'The seed is a whole number from 0 to 2147483647');
-    return { prompt, model, lora: Math.round(lora * 100) / 100, steps, cfg, width, height, seed };
+    if (input.transparentBackground !== undefined && typeof input.transparentBackground !== 'boolean') {
+      throw new GenerationError(400, 'bad_transparent_background', 'Transparent background must be a boolean');
+    }
+    return {
+      prompt, model, lora: Math.round(lora * 100) / 100, steps, cfg, width, height, seed,
+      transparentBackground: input.transparentBackground === true,
+    };
   }
 
   async function save(job, b64) {
@@ -101,6 +108,8 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
       width: job.params.width,
       height: job.params.height,
       seed: job.params.seed,
+      transparentBackground: job.params.transparentBackground,
+      ...(job.params.transparentBackground ? { backgroundRemoved: false } : {}),
       createdAt: new Date(job.createdAt).toISOString(),
       seconds: Math.round((now() - job.createdAt) / 100) / 10,
       media: null,
@@ -155,6 +164,7 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
         params: {
           prompt: p.prompt, model: p.model.id, modelName: p.model.name, lora: p.lora, steps: p.steps, cfg: p.cfg,
           speed: preset?.speed ?? null, quality: preset?.quality ?? null, width: p.width, height: p.height, seed: p.seed,
+          transparentBackground: p.transparentBackground,
         },
         progress: null,
         image: null,
@@ -238,6 +248,10 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
       engine = null;
       refreshed = false;
     },
+
+    patchImage(name, info) {
+      if (current?.image?.name === name) current.image = info;
+    },
   };
 }
 
@@ -293,6 +307,19 @@ export function createGallery(outputDir) {
       await fs.writeFile(file, JSON.stringify(info, null, 2));
       known.delete(name);
       return read(name);
+    },
+
+    async replaceImage(name, bytes, patch) {
+      if (!Buffer.isBuffer(bytes) || bytes.length < PNG_MAGIC.length || !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+        throw new GenerationError(400, 'invalid_png', 'Expected a PNG image');
+      }
+      const existing = await this.get(name);
+      if (!existing) return null;
+      const target = path.join(outputDir, name);
+      const tmp = path.join(outputDir, `${name}.${process.pid}.tmp`);
+      await fs.writeFile(tmp, bytes);
+      await fs.rename(tmp, target);
+      return this.update(name, patch);
     },
   };
 }

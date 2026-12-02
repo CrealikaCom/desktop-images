@@ -21,6 +21,7 @@ const blobs = {
   'vae.safetensors': Buffer.alloc(2000, 3),
   'lora.safetensors': Buffer.alloc(1000, 4),
   'marqo-384.onnx': Buffer.from('fake-marqo-onnx'),
+  'ben3.onnx': Buffer.from('fake-ben3-onnx'),
 };
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
@@ -96,6 +97,16 @@ before(async () => {
       url: `${filesUrl}/files/marqo-384.onnx`,
       size: blobs['marqo-384.onnx'].length,
       sha256: sha(blobs['marqo-384.onnx']),
+    }],
+  }));
+  const bgRemovalManifest = path.join(tmp, 'bg-removal.json');
+  await fs.writeFile(bgRemovalManifest, JSON.stringify({
+    assets: [{
+      name: 'ben3.onnx',
+      mime: 'application/octet-stream',
+      url: `${filesUrl}/files/ben3.onnx`,
+      size: blobs['ben3.onnx'].length,
+      sha256: sha(blobs['ben3.onnx']),
     }],
   }));
 
@@ -176,6 +187,7 @@ before(async () => {
       CREALIKA_SERVICE_SECRET: secret,
       CREALIKA_IMAGES_CATALOG: catalogFile,
       CREALIKA_MEDIA_CHECK_MANIFEST: mediaCheckManifest,
+      CREALIKA_BG_REMOVAL_MANIFEST: bgRemovalManifest,
       CREALIKA_MEDIA_URL: filesUrl,
     },
   });
@@ -246,6 +258,7 @@ test('settings and sizes are checked: steps, CFG, LoRA weight, 512 px to 4 megap
   for (const patch of [
     { width: 1000 }, { width: 496 }, { width: 2048, height: 2064 }, { steps: 0 }, { steps: 101 }, { steps: 8.5 },
     { cfg: 0.5 }, { cfg: 11 }, { cfg: '3' }, { lora: 1.2 }, { lora: -0.1 }, { prompt: ' ' }, { seed: -1 },
+    { transparentBackground: 'yes' },
   ]) {
     const res = await post('/api/generate', job(patch));
     assert.equal(res.status, 400, JSON.stringify(patch));
@@ -367,6 +380,50 @@ test('media check assets are downloaded on demand and served only after verifica
   assert.equal(asset.headers.get('content-type'), 'application/octet-stream');
   assert.deepEqual(Buffer.from(await asset.arrayBuffer()), blobs['marqo-384.onnx']);
   assert.equal((await get('/api/media-check/assets/..%2Fmedia-check-verified.json')).status, 404);
+});
+
+test('background removal assets and transparent PNG replacement work end to end', async () => {
+  const script = await get('/bg-removal.js');
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get('content-security-policy'), /'wasm-unsafe-eval'/);
+  assert.equal((await get('/api/bg-removal/assets/ben3.onnx')).status, 404);
+
+  const ensured = await post('/api/bg-removal/ensure');
+  assert.equal(ensured.status, 200);
+  assert.deepEqual(await ensured.json(), { ready: true });
+
+  const asset = await get('/api/bg-removal/assets/ben3.onnx');
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get('content-type'), 'application/octet-stream');
+  assert.deepEqual(Buffer.from(await asset.arrayBuffer()), blobs['ben3.onnx']);
+  assert.equal((await get('/api/bg-removal/assets/..%2Fbg-removal-verified.json')).status, 404);
+
+  const genRes = await post('/api/generate', job({ prompt: 'a fox cutout', seed: 99, transparentBackground: true }));
+  assert.equal(genRes.status, 202);
+  const st = await until((s) => s.generation.status === 'completed' && s.generation.params.prompt === 'a fox cutout');
+  assert.equal(st.generation.image.transparentBackground, true);
+  assert.equal(st.generation.image.backgroundRemoved, false);
+
+  const name = st.generation.image.name;
+  const bad = await fetch(`${base}/api/images/${encodeURIComponent(name)}/transparent`, {
+    method: 'PUT',
+    headers: { cookie, origin: base, 'content-type': 'image/png' },
+    body: Buffer.from('not-a-png'),
+  });
+  assert.equal(bad.status, 400);
+
+  const transparentPng = Buffer.concat([PNG, Buffer.from('extra-meta-bytes')]);
+  const putRes = await fetch(`${base}/api/images/${encodeURIComponent(name)}/transparent`, {
+    method: 'PUT',
+    headers: { cookie, origin: base, 'content-type': 'image/png' },
+    body: transparentPng,
+  });
+  assert.equal(putRes.status, 200);
+  const { image } = await putRes.json();
+  assert.equal(image.transparentBackground, true);
+  assert.equal(image.backgroundRemoved, true);
+  assert.deepEqual(await fs.readFile(path.join(tmp, 'output', name)), transparentPng);
+  assert.equal((await state()).generation.image.backgroundRemoved, true);
 });
 
 test('releasing the engine hands it back to the host', async () => {

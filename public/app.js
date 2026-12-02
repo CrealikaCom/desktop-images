@@ -1,6 +1,7 @@
 // Images page: Generate (the form, the current generation, recent images), History (all images,
 // filtered and paged) and Models (downloading models, models the user adds themselves).
 import { applyTheme, createBusy, createSlider, mountAppHeader, showToast } from '/crealika-ui-core/crealika-ui.js';
+import { removeImageBackground } from './bg-removal.js';
 import { checkImageBeforeUpload } from './media-check.js';
 
 const $ = (id) => document.getElementById(id);
@@ -11,6 +12,10 @@ let images = [];
 let shown = null;
 let busy = null;
 let busyFor = null;
+let bgInFlight = null;
+const bgDone = new Set();
+const isTransparent = (info) => Boolean(info?.transparentBackground && info.backgroundRemoved !== false);
+const imageSrc = (info) => `/api/images/${encodeURIComponent(info.name)}${info.backgroundRemoved ? '?t=1' : ''}`;
 
 async function api(url, { method = 'GET', body } = {}) {
   const res = await fetch(url, {
@@ -135,7 +140,7 @@ for (const id of TABS) {
 // Basic: speed, quality and the format. adv: the Advanced values once changed by hand, else null;
 // while it is set, Basic is not used. The seed is apart: Basic has none, so it never locks Basic.
 const SETTINGS_KEY = 'images.settings';
-const settings = { pane: 'basic', speed: 'fast', quality: 'average', size: '1024x1024', adv: null };
+const settings = { pane: 'basic', speed: 'fast', quality: 'average', size: '1024x1024', adv: null, transparentBackground: false };
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
 } catch {
@@ -223,6 +228,7 @@ function renderSettings() {
     if (document.activeElement !== $(k)) $(k).value = String(v[k]);
   }
   $('advanced-reset').disabled = !locked;
+  $('transparent-bg').checked = Boolean(settings.transparentBackground);
   renderSizeHint();
 }
 
@@ -304,6 +310,10 @@ $('size').addEventListener('change', () => {
 $('seed-clear').addEventListener('click', () => {
   $('seed').value = '';
 });
+$('transparent-bg').addEventListener('change', () => {
+  settings.transparentBackground = $('transparent-bg').checked;
+  saveSettings();
+});
 
 // ---- the form ----
 
@@ -352,7 +362,7 @@ function renderForm() {
   const running = g && RUNNING.includes(g.status);
   $('generate').textContent = running ? 'Cancel' : 'Generate';
   $('generate').classList.toggle('cr-button-primary', !running);
-  $('generate').disabled = running ? Boolean(g.cancelling) : !m.ready || !e?.installed;
+  $('generate').disabled = running ? Boolean(g.cancelling) : Boolean(bgInFlight) || !m.ready || !e?.installed;
 }
 
 // "Fast · Average · 8 steps" for Basic values, the numbers otherwise.
@@ -364,7 +374,9 @@ function describe(info) {
     ? `${NAMES[preset.speed]} · ${NAMES[preset.quality]}`
     : [lora ? `LoRA ${lora}` : null, info.steps && `${info.steps} steps`, info.cfg && `CFG ${info.cfg}`].filter(Boolean).join(' · ');
   return [
-    info.modelName ?? m?.name, settingsText, info.width && `${info.width}×${info.height}`, info.seed !== undefined && `seed ${info.seed}`,
+    info.modelName ?? m?.name, settingsText, info.width && `${info.width}×${info.height}`,
+    isTransparent(info) && 'Transparent background',
+    info.seed !== undefined && `seed ${info.seed}`,
     info.seconds && `${info.seconds} s`,
   ].filter(Boolean).join(' · ');
 }
@@ -427,6 +439,7 @@ function reuse(info) {
     settings.adv = { ...v, lora: m.lora ? v.lora : 0 };
     settings.pane = 'advanced';
   }
+  settings.transparentBackground = Boolean(info.transparentBackground);
   saveSettings();
   renderForm();
   selectTab('generate');
@@ -455,13 +468,16 @@ function showImage(info) {
     $('result-info').hidden = true;
     return;
   }
-  $('result').replaceChildren(el('img', { src: `/api/images/${encodeURIComponent(info.name)}`, alt: info.prompt ?? '' }));
+  const img = el('img', { src: imageSrc(info), alt: info.prompt ?? '' });
+  img.classList.toggle('is-transparent', isTransparent(info));
+  $('result').replaceChildren(img);
   $('result-info').hidden = false;
   fillInfo($('result-info'), info);
   for (const b of $('recent').querySelectorAll('button')) b.setAttribute('aria-current', String(b.dataset.name === shown));
 }
 
 function renderGeneration() {
+  if (bgInFlight) return true;
   const g = state.generation;
   if (!g || !RUNNING.includes(g.status)) return false;
   if (busyFor !== g.id) {
@@ -503,8 +519,9 @@ function fitColumns(grid) {
 function thumb(info, onClick, current = false) {
   const b = el('button', { type: 'button', title: info.prompt ?? info.name });
   b.dataset.name = info.name;
+  b.classList.toggle('is-transparent', isTransparent(info));
   b.setAttribute('aria-current', String(current));
-  b.append(el('img', { src: `/api/images/${encodeURIComponent(info.name)}`, alt: '', loading: 'lazy' }));
+  b.append(el('img', { src: imageSrc(info), alt: '', loading: 'lazy' }));
   b.addEventListener('click', () => onClick(info));
   return el('li', {}, b);
 }
@@ -640,8 +657,9 @@ const archive = (() => {
 })();
 
 function openViewer(info) {
-  $('viewer-image').src = `/api/images/${encodeURIComponent(info.name)}`;
+  $('viewer-image').src = imageSrc(info);
   $('viewer-image').alt = info.prompt ?? '';
+  $('viewer-image').classList.toggle('is-transparent', isTransparent(info));
   fillInfo($('viewer'), info);
   $('viewer').showModal();
 }
@@ -737,6 +755,49 @@ let shownUser;
 let shownTheme = null;
 let modelsKey = '';
 
+async function processTransparentBackground(info) {
+  bgInFlight = info.name;
+  renderForm();
+  if (!busy) {
+    busy = createBusy({
+      title: 'Removing background…',
+      startedAt: Date.now(),
+      elapsed: (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`,
+    });
+    busyFor = `bg:${info.name}`;
+    shown = null;
+    $('result').replaceChildren(busy.element);
+    $('result-info').hidden = true;
+  }
+  const hint = info.prompt?.slice(0, 140) ?? '';
+  try {
+    const blob = await removeImageBackground(`/api/images/${encodeURIComponent(info.name)}`, {
+      onStatus: (title) => busy?.update({ title, hint, progress: null }),
+    });
+    busy?.update({ title: 'Saving transparent PNG…', hint, progress: null });
+    const res = await fetch(`/api/images/${encodeURIComponent(info.name)}/transparent`, {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: blob,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message ?? `HTTP ${res.status}`);
+    bgDone.add(info.name);
+    bgInFlight = null;
+    await loadRecent();
+    showImage(images.find((x) => x.name === info.name) ?? data.image);
+  } catch (err) {
+    bgDone.add(info.name);
+    bgInFlight = null;
+    $('form-error').textContent = `Background removal failed: ${err.message}`;
+    await loadRecent();
+    showImage(images.find((x) => x.name === info.name) ?? info);
+  } finally {
+    renderForm();
+    schedule(0);
+  }
+}
+
 async function refresh() {
   state = await api('/api/state');
   if (state.preferences.theme !== shownTheme) {
@@ -761,6 +822,10 @@ async function refresh() {
   if (!running && g && lastGeneration !== `${g.id}:${g.status}`) {
     const first = lastGeneration === null;
     lastGeneration = `${g.id}:${g.status}`;
+    if (g.status === 'completed' && g.image?.transparentBackground && !g.image.backgroundRemoved && !bgDone.has(g.image.name)) {
+      processTransparentBackground(g.image);
+      return true;
+    }
     if (!first || g.status === 'completed') await loadRecent();
     if (g.status === 'completed' && g.image) showImage(images.find((x) => x.name === g.image.name) ?? g.image);
     else if (!first && g.status === 'failed') {
@@ -813,7 +878,10 @@ $('form').addEventListener('submit', async (event) => {
   try {
     await api('/api/generate', {
       method: 'POST',
-      body: { prompt: $('prompt').value, model: currentModel().id, ...values(), seed: seedText ? Number(seedText) : null },
+      body: {
+        prompt: $('prompt').value, model: currentModel().id, ...values(), seed: seedText ? Number(seedText) : null,
+        transparentBackground: Boolean(settings.transparentBackground),
+      },
     });
   } catch (err) {
     $('form-error').textContent = err.message;

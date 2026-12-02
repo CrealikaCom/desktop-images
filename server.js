@@ -8,6 +8,7 @@ import {
   accessToken, acquireEngine, EngineUnavailable, launcherGet, listEngines, preferences, preferencesMeta, readEnv, readJson, releaseEngine,
   sendJson, sendText, serve, servicesRoute, serveUiCore, setPreferences,
 } from './lib/crealika-service.js';
+import { BgRemovalError, createBgRemoval } from './src/bg-removal.js';
 import { createGallery, createGenerator, GenerationError, isImageName, SIZE } from './src/generator.js';
 import { MediaError, mediaUrl, uploadImage } from './src/media.js';
 import { createMediaCheck, MediaCheckError } from './src/media-check.js';
@@ -49,14 +50,36 @@ const mediaCheck = createMediaCheck({
   ...(mediaCheckManifest ? { assets: mediaCheckManifest.assets, threshold: mediaCheckManifest.threshold } : {}),
 });
 
+const bgRemovalManifest = process.env.CREALIKA_BG_REMOVAL_MANIFEST
+  ? JSON.parse(await fs.readFile(process.env.CREALIKA_BG_REMOVAL_MANIFEST, 'utf8'))
+  : null;
+const bgRemoval = createBgRemoval({
+  dir: path.join(cfg.dataDir, 'bg-removal'),
+  stateFile: path.join(cfg.dataDir, 'bg-removal-verified.json'),
+  ...(bgRemovalManifest ? { assets: bgRemovalManifest.assets } : {}),
+});
+
 const STATIC = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/bg-removal.js': ['public/bg-removal.js', 'text/javascript; charset=utf-8'],
   '/media-check.js': ['public/media-check.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
 };
 
-const ERRORS = [GenerationError, MediaError, MediaCheckError];
+const ERRORS = [GenerationError, MediaError, MediaCheckError, BgRemovalError];
+const MAX_PNG_BYTES = 64 * 1024 * 1024;
+
+async function readBinary(req, maxBytes = MAX_PNG_BYTES) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) throw new GenerationError(413, 'too_large', 'Image exceeds maximum size');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 serve(cfg, async (req, res, url) => {
   try {
@@ -87,8 +110,8 @@ async function route(req, res, url) {
     return res.end(body);
   }
   if (pathname === '/api/state' && req.method === 'GET') {
-    const [session, prefs, modelState, engines] = await Promise.all([
-      launcherGet(cfg, '/v1/session'), preferences(cfg), models.status(), listEngines(cfg).catch(() => ({ engines: [] })),
+    const [session, prefs, modelState, engines, bgState] = await Promise.all([
+      launcherGet(cfg, '/v1/session'), preferences(cfg), models.status(), listEngines(cfg).catch(() => ({ engines: [] })), bgRemoval.status(),
     ]);
     const sd = engines.engines?.find((e) => e.id === ENGINE) ?? null;
     return sendJson(res, 200, {
@@ -99,6 +122,7 @@ async function route(req, res, url) {
       models: modelState.models,
       download: modelState.download,
       modelsDir: modelState.dir,
+      bgRemoval: bgState,
       sizes: catalog.sizes.map(([width, height]) => ({ width, height })),
       sizeLimits: SIZE,
       generation: generator.current(),
@@ -121,6 +145,7 @@ async function route(req, res, url) {
     return sendJson(res, 202, await generator.submit({
       prompt: body.prompt, model: body.model, lora: body.lora, steps: body.steps, cfg: body.cfg,
       width: body.width, height: body.height, seed: body.seed,
+      transparentBackground: body.transparentBackground,
     }));
   }
   if (pathname === '/api/generate/cancel' && req.method === 'POST') {
@@ -159,6 +184,26 @@ async function route(req, res, url) {
     res.writeHead(200, { 'content-type': asset.mime, 'cache-control': 'private, max-age=31536000, immutable' });
     return res.end(asset.bytes);
   }
+  if (pathname === '/api/bg-removal/ensure' && req.method === 'POST') {
+    return sendJson(res, 200, await bgRemoval.ensure());
+  }
+  m = /^\/api\/bg-removal\/assets\/([a-z0-9._-]+)$/.exec(pathname);
+  if (m && req.method === 'GET') {
+    const asset = await bgRemoval.readAsset(m[1]);
+    if (!asset) return sendText(res, 404, 'not found');
+    res.writeHead(200, { 'content-type': asset.mime, 'cache-control': 'private, max-age=31536000, immutable' });
+    return res.end(asset.bytes);
+  }
+  m = /^\/api\/images\/([^/]+)\/transparent$/.exec(pathname);
+  if (m && req.method === 'PUT') {
+    const name = decodeURIComponent(m[1]);
+    if (!isImageName(name)) return sendJson(res, 404, { error: 'not_found' });
+    const bytes = await readBinary(req);
+    const updated = await gallery.replaceImage(name, bytes, { transparentBackground: true, backgroundRemoved: true });
+    if (!updated) return sendJson(res, 404, { error: 'not_found' });
+    generator.patchImage(name, updated);
+    return sendJson(res, 200, { image: updated });
+  }
   m = /^\/api\/images\/([^/]+)\/media$/.exec(pathname);
   if (m && req.method === 'POST') {
     const name = decodeURIComponent(m[1]);
@@ -180,6 +225,7 @@ async function route(req, res, url) {
         generatorVersion: manifest.version,
         prompt: info.prompt, model: info.modelName ?? info.model, seed: info.seed, width: info.width, height: info.height,
         steps: info.steps, cfg: info.cfg, lora: info.lora, speed: info.speed, quality: info.quality,
+        transparentBackground: Boolean(info.transparentBackground && info.backgroundRemoved !== false),
       },
     });
     const updated = await gallery.update(name, { media: { assetId: asset.id, at: new Date().toISOString() } });

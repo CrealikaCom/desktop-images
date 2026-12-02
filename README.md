@@ -59,6 +59,13 @@ Apache-2.0) and the [ONNX Runtime Web](https://github.com/microsoft/onnxruntime)
 into `<home>/data/images/media-check/`. If the local check cannot run, the upload proceeds and the
 Crealika media library still performs authoritative server-side moderation.
 
+When **Transparent background** is checked, the page runs [BEN3](https://huggingface.co/PramaLLC/BEN3)
+(MIT, ONNX export at [Crealika/BEN3-ONNX](https://huggingface.co/Crealika/BEN3-ONNX)) in ONNX Runtime Web
+after generation and saves the resulting RGBA PNG back to `<home>/output/images`. On first use, the service
+downloads and SHA-256-verifies `ben3.onnx` and the WASM runtime into `<home>/data/images/bg-removal/`
+(`CREALIKA_BG_REMOVAL_MANIFEST` overrides the manifest for development, and `scripts/export-ben3-onnx.py`
+reproduces the ONNX export from `ben3.pth`).
+
 ## Layout
 
 ```
@@ -69,11 +76,12 @@ src/models.js           which files are on disk, downloading and checking them
 src/generator.js        generation through sd-server, the output files
 src/media.js            sending an image to the media library
 src/media-check.js      on-demand download and SHA-256 verification of pre-upload check assets
+src/bg-removal.js       on-demand download and SHA-256 verification of BEN3 background removal assets
 lib/crealika-service.js Crealika Desktop service glue (same as in the template service)
 vendor/crealika-ui-core copy of Crealika UI core (scripts/sync-ui-core.js)
-public/                 service page (including public/media-check.js)
+public/                 service page (including public/media-check.js and public/bg-removal.js)
 test/                   unit tests and the service started with a fake host, engine and media library
-scripts/                Crealika UI core sync, release archive
+scripts/                Crealika UI core sync, BEN3 ONNX export, release archive
 .github/workflows/      tests, and releases for v<version> tags
 ```
 

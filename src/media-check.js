@@ -10,15 +10,7 @@ import { pipeline } from 'node:stream/promises';
 
 export const BLOCK_THRESHOLD = 0.9;
 
-export const MEDIA_CHECK_ASSETS = [
-  {
-    name: 'marqo-384.onnx',
-    mime: 'application/octet-stream',
-    license: 'Apache-2.0',
-    url: 'https://huggingface.co/KanariKanaru/nsfw-image-detection-384-onnx/resolve/8edc47eedf74b30fd379673bc202fe3b754b1538/model.onnx',
-    size: 22450633,
-    sha256: 'e9350e576608afe4b57a089ffeb0ebafa1389cdcea4882dd61df28c45f1c24d2',
-  },
+export const ORT_WASM_ASSETS = [
   {
     name: 'ort.wasm.min.mjs',
     mime: 'text/javascript; charset=utf-8',
@@ -43,6 +35,18 @@ export const MEDIA_CHECK_ASSETS = [
     size: 14848852,
     sha256: '4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d',
   },
+];
+
+export const MEDIA_CHECK_ASSETS = [
+  {
+    name: 'marqo-384.onnx',
+    mime: 'application/octet-stream',
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/KanariKanaru/nsfw-image-detection-384-onnx/resolve/8edc47eedf74b30fd379673bc202fe3b754b1538/model.onnx',
+    size: 22450633,
+    sha256: 'e9350e576608afe4b57a089ffeb0ebafa1389cdcea4882dd61df28c45f1c24d2',
+  },
+  ...ORT_WASM_ASSETS,
 ];
 
 export class MediaCheckError extends Error {
