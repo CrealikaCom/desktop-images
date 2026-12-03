@@ -922,5 +922,5 @@ function schedule(ms) {
 }
 
 await loadRecent().catch(() => {});
-showImage(images[0] ?? null);
+showImage(null);
 schedule(0);
