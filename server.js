@@ -13,6 +13,7 @@ import { createGallery, createGenerator, GenerationError, isImageName, SIZE } fr
 import { MediaError, mediaUrl, uploadImage } from './src/media.js';
 import { createMediaCheck, MediaCheckError } from './src/media-check.js';
 import { createModels, ModelsError } from './src/models.js';
+import { createSettings, isSettings } from './src/settings.js';
 
 const cfg = readEnv();
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -29,6 +30,7 @@ const models = createModels({
 });
 await models.makeFolders().catch(() => {});
 const gallery = createGallery(cfg.outputDir);
+const settings = createSettings(path.join(cfg.dataDir, 'settings.json'));
 let held = false;
 const generator = createGenerator({
   catalog,
@@ -133,6 +135,15 @@ async function route(req, res, url) {
   }
   if (pathname === '/api/preferences' && req.method === 'PUT') {
     return sendJson(res, 200, await setPreferences(cfg, await readJson(req)));
+  }
+  if (pathname === '/api/settings' && req.method === 'GET') {
+    return sendJson(res, 200, await settings.read());
+  }
+  if (pathname === '/api/settings' && req.method === 'PUT') {
+    const value = await readJson(req);
+    if (!isSettings(value)) return sendJson(res, 400, { error: 'bad_settings', message: 'Settings are a JSON object' });
+    await settings.write(value);
+    return sendJson(res, 200, value);
   }
   let m = /^\/api\/models\/([a-z0-9.-]+)\/download$/.exec(pathname);
   if (m && req.method === 'POST') {

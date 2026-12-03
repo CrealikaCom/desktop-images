@@ -139,14 +139,23 @@ for (const id of TABS) {
 
 // Basic: speed, quality and the format. adv: the Advanced values once changed by hand, else null;
 // while it is set, Basic is not used. The seed is apart: Basic has none, so it never locks Basic.
-const SETTINGS_KEY = 'images.settings';
-const settings = { pane: 'basic', speed: 'fast', quality: 'average', size: '1024x1024', adv: null, transparentBackground: false };
-try {
-  Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
-} catch {
-  // Unreadable settings: the defaults.
+// Kept by the service: its port, and so the page's localStorage, is new on every start.
+const settings = { model: null, pane: 'basic', speed: 'fast', quality: 'average', size: '1024x1024', adv: null, transparentBackground: false };
+Object.assign(settings, await api('/api/settings').catch((err) => console.error(err)));
+
+// One request at a time, so the last change is the one that stays.
+let saving = false;
+let unsaved = false;
+async function saveSettings() {
+  unsaved = true;
+  if (saving) return;
+  saving = true;
+  while (unsaved) {
+    unsaved = false;
+    await api('/api/settings', { method: 'PUT', body: settings }).catch((err) => console.error(err));
+  }
+  saving = false;
 }
-const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
 const loraSlider = createSlider({
   label: 'Turbo LoRA weight', min: 0, max: 1, step: 0.05, value: 1, format: (v) => v.toFixed(2),
@@ -329,7 +338,7 @@ function listedModels(keep) {
 }
 
 function renderForm() {
-  const keepModel = $('model').value || localStorage.getItem('images.model');
+  const keepModel = $('model').value || settings.model;
   const listed = listedModels(keepModel);
   $('model').replaceChildren(...listed.map((m) => option(m.id, m.ready ? m.name : `${m.name} (not downloaded)`, m.id === keepModel)));
   if (!$('size').options.length) {
@@ -433,7 +442,7 @@ function reuse(info) {
   if (m) {
     if (![...$('model').options].some((o) => o.value === m.id)) $('model').append(option(m.id, m.ready ? m.name : `${m.name} (not downloaded)`));
     $('model').value = m.id;
-    localStorage.setItem('images.model', m.id);
+    settings.model = m.id;
   }
   $('seed').value = info.seed ?? '';
   const v = { lora: info.lora ?? (info.turbo ? 1 : 0), steps: info.steps, cfg: info.cfg, width: info.width, height: info.height };
@@ -734,7 +743,8 @@ function renderModels() {
     if (m.ready) {
       const use = el('button', { type: 'button', className: 'cr-button', textContent: 'Use' });
       use.addEventListener('click', () => {
-        localStorage.setItem('images.model', m.id);
+        settings.model = m.id;
+        saveSettings();
         $('model').value = m.id;
         renderForm();
         selectTab('generate');
@@ -845,7 +855,8 @@ async function refresh() {
 }
 
 $('model').addEventListener('change', () => {
-  localStorage.setItem('images.model', $('model').value);
+  settings.model = $('model').value;
+  saveSettings();
   renderForm();
 });
 

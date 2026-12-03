@@ -26,7 +26,8 @@ runs without it, Normal at 0.5, Fast at 1. Quality picks one of three step count
 its own table of steps and CFG for every speed in `models.json` (`presets`). Advanced shows the
 same values and lets you set them yourself: LoRA weight 0 to 1, steps 1 to 100, CFG 1 to 10, width
 and height from 512 px in steps of 16 up to 4 megapixels, and the seed. Changed Advanced values are
-used instead of Basic until you reset them.
+used instead of Basic until you reset them. The settings and the chosen model are kept in
+`<home>/data/images/settings.json`.
 
 A file whose license does not allow downloading it for you has no `url` in `models.json` but a
 `manual` entry: the page to get it from and a name pattern. The Models tab shows where to put it;
@@ -74,6 +75,7 @@ models.json             model files and generation settings of each model and mo
 server.js               service HTTP server: page and /api/...
 src/models.js           which files are on disk, downloading and checking them
 src/generator.js        generation through sd-server, the output files
+src/settings.js         the saved settings of the Generate form
 src/media.js            sending an image to the media library
 src/media-check.js      on-demand download and SHA-256 verification of pre-upload check assets
 src/bg-removal.js       on-demand download and SHA-256 verification of BEN3 background removal assets

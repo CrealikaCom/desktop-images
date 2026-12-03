@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -25,7 +26,7 @@ const blobs = {
 };
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
-let tmp, files, host, sd, child, base, cookie;
+let tmp, files, host, sd, serviceEnv, child, base, cookie;
 const opened = [];
 const engineCalls = [];
 const imgGen = [];
@@ -172,24 +173,28 @@ before(async () => {
   });
   const hostUrl = await listen(host);
 
+  serviceEnv = {
+    CREALIKA_SERVICE_ID: 'images',
+    CREALIKA_HOME: tmp,
+    CREALIKA_DATA_DIR: path.join(tmp, 'data'),
+    CREALIKA_OUTPUT_DIR: path.join(tmp, 'output'),
+    CREALIKA_MODELS_DIR: path.join(tmp, 'models'),
+    CREALIKA_LAUNCHER_URL: hostUrl,
+    CREALIKA_LAUNCHER_TOKEN: 'launcher-token',
+    CREALIKA_SERVICE_SECRET: secret,
+    CREALIKA_IMAGES_CATALOG: catalogFile,
+    CREALIKA_MEDIA_CHECK_MANIFEST: mediaCheckManifest,
+    CREALIKA_BG_REMOVAL_MANIFEST: bgRemovalManifest,
+    CREALIKA_MEDIA_URL: filesUrl,
+  };
+  await startService();
+});
+
+async function startService() {
   child = spawn(process.execPath, ['server.js'], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'inherit'],
-    env: {
-      ...process.env,
-      CREALIKA_SERVICE_ID: 'images',
-      CREALIKA_HOME: tmp,
-      CREALIKA_DATA_DIR: path.join(tmp, 'data'),
-      CREALIKA_OUTPUT_DIR: path.join(tmp, 'output'),
-      CREALIKA_MODELS_DIR: path.join(tmp, 'models'),
-      CREALIKA_LAUNCHER_URL: hostUrl,
-      CREALIKA_LAUNCHER_TOKEN: 'launcher-token',
-      CREALIKA_SERVICE_SECRET: secret,
-      CREALIKA_IMAGES_CATALOG: catalogFile,
-      CREALIKA_MEDIA_CHECK_MANIFEST: mediaCheckManifest,
-      CREALIKA_BG_REMOVAL_MANIFEST: bgRemovalManifest,
-      CREALIKA_MEDIA_URL: filesUrl,
-    },
+    env: { ...process.env, ...serviceEnv },
   });
   const port = await new Promise((resolve, reject) => {
     let buf = '';
@@ -203,7 +208,7 @@ before(async () => {
   base = `http://127.0.0.1:${port}`;
   const launch = await fetch(`${base}/crealika/launch?secret=${secret}`, { redirect: 'manual' });
   cookie = launch.headers.get('set-cookie').split(';')[0];
-});
+}
 
 after(async () => {
   child?.kill();
@@ -441,4 +446,22 @@ test('the header switcher lists services and starts one through the host', async
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { result: 'started' });
   assert.deepEqual(opened, ['dummy']);
+});
+
+test('the settings survive a restart on another port', async () => {
+  const put = (b) => fetch(`${base}/api/settings`, { method: 'PUT', headers: { cookie, origin: base, 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  const read = async () => (await get('/api/settings')).json();
+  assert.deepEqual(await read(), {});
+  const settings = { model: 'tiny', speed: 'slow', adv: { lora: 0.5, steps: 12 } };
+  assert.equal((await put(settings)).status, 200);
+  assert.equal((await put([1])).status, 400);
+
+  const exited = once(child, 'exit');
+  child.kill();
+  await exited;
+  await startService();
+  assert.deepEqual(await read(), settings);
+
+  await fs.writeFile(path.join(tmp, 'data', 'settings.json'), '{"model":');
+  assert.deepEqual(await read(), {});
 });
