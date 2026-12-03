@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 // Recent images on the Generate tab, newest first.
 let images = [];
-// The image shown on the Generate tab: a name from the history.
+// The last image generated since the page opened, by name; shown on the Generate tab.
 let shown = null;
 let busy = null;
 let busyFor = null;
@@ -400,8 +400,10 @@ function describe(info) {
 function fillInfo(root, info) {
   root.querySelector('.js-prompt').textContent = info.prompt ?? '';
   root.querySelector('.js-meta').textContent = describe(info);
+  const download = root.querySelector('.js-download');
+  download.href = imageSrc(info);
+  download.download = info.name;
   const send = root.querySelector('.js-send');
-  send.hidden = !state?.media;
   send.disabled = Boolean(info.media);
   send.textContent = info.media ? 'In the media library' : 'Send to media library';
   root.querySelector('.js-status').textContent = '';
@@ -428,7 +430,7 @@ async function sendToMedia(root) {
     const { image } = await api(`/api/images/${encodeURIComponent(name)}/media`, { method: 'POST' });
     images = images.map((x) => (x.name === name ? image : x));
     archive.replace(image);
-    if (root.dataset.name === name) fillInfo(root, image);
+    for (const r of [$('result-info'), $('viewer')]) if (r.dataset.name === name) fillInfo(r, image);
     showToast('Sent to the media library');
   } catch (err) {
     setStatus(err.message);
@@ -463,13 +465,12 @@ function reuse(info) {
 
 for (const root of [$('result-info'), $('viewer')]) {
   root.querySelector('.js-send').addEventListener('click', () => sendToMedia(root));
-  root.querySelector('.js-reuse').addEventListener('click', () => {
-    const info = images.find((x) => x.name === root.dataset.name) ?? archive.find(root.dataset.name);
-    if (!info) return;
-    if (root === $('viewer')) $('viewer').close();
-    reuse(info);
-  });
 }
+$('viewer-reuse').addEventListener('click', () => {
+  const info = findImage($('viewer').dataset.name);
+  $('viewer').close();
+  if (info) reuse(info);
+});
 
 function showImage(info) {
   if (busy) {
@@ -479,7 +480,7 @@ function showImage(info) {
   }
   shown = info?.name ?? null;
   if (!info) {
-    $('result').replaceChildren(el('p', { className: 'images-empty', textContent: 'Describe a picture and press Generate. Images stay on this computer.' }));
+    $('result').replaceChildren(el('p', { className: 'images-empty', textContent: 'Describe a picture and press Generate.' }));
     $('result-info').hidden = true;
     return;
   }
@@ -488,7 +489,6 @@ function showImage(info) {
   $('result').replaceChildren(img);
   $('result-info').hidden = false;
   fillInfo($('result-info'), info);
-  for (const b of $('recent').querySelectorAll('button')) b.setAttribute('aria-current', String(b.dataset.name === shown));
 }
 
 function renderGeneration() {
@@ -503,7 +503,6 @@ function renderGeneration() {
       elapsed: (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`,
     });
     busyFor = g.id;
-    shown = null;
     $('result').replaceChildren(busy.element);
     $('result-info').hidden = true;
   }
@@ -531,13 +530,14 @@ function fitColumns(grid) {
   return { cols, cell: (width - GAP * (cols - 1)) / cols };
 }
 
-function thumb(info, onClick, current = false) {
+// The current details of an image in Recent or on the open page of History.
+const findImage = (name) => images.find((x) => x.name === name) ?? archive.find(name);
+
+function thumb(info) {
   const b = el('button', { type: 'button', title: info.prompt ?? info.name });
-  b.dataset.name = info.name;
   b.classList.toggle('is-transparent', isTransparent(info));
-  b.setAttribute('aria-current', String(current));
   b.append(el('img', { src: imageSrc(info), alt: '', loading: 'lazy' }));
-  b.addEventListener('click', () => onClick(info));
+  b.addEventListener('click', () => openViewer(findImage(info.name) ?? info));
   return el('li', {}, b);
 }
 
@@ -562,7 +562,7 @@ function renderRecent() {
     return;
   }
   const count = Math.max(1, recentCols || fitColumns(grid).cols) * RECENT_ROWS;
-  grid.replaceChildren(...images.slice(0, count).map((info) => thumb(info, showImage, info.name === shown)));
+  grid.replaceChildren(...images.slice(0, count).map(thumb));
 }
 
 async function loadRecent() {
@@ -619,7 +619,7 @@ const archive = (() => {
   }
 
   function render() {
-    $('archive').replaceChildren(...page.images.map((info) => thumb(info, openViewer)));
+    $('archive').replaceChildren(...page.images.map(thumb));
     $('archive-empty').hidden = page.images.length > 0;
     $('archive-empty').textContent = filter.q || filter.model ? 'No images match these filters.' : 'Nothing yet.';
     const pages = Math.max(1, Math.ceil(page.total / size));
@@ -781,7 +781,6 @@ async function processTransparentBackground(info) {
       elapsed: (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`,
     });
     busyFor = `bg:${info.name}`;
-    shown = null;
     $('result').replaceChildren(busy.element);
     $('result-info').hidden = true;
   }
@@ -830,6 +829,7 @@ async function refresh() {
     modelsKey = ids;
     archive.models(state.models);
   }
+  for (const b of document.querySelectorAll('.js-send')) b.hidden = !state.media;
   renderForm();
   renderModels();
   const g = state.generation;
@@ -846,8 +846,8 @@ async function refresh() {
     if (g.status === 'completed' && g.image) showImage(images.find((x) => x.name === g.image.name) ?? g.image);
     else if (!first && g.status === 'failed') {
       $('form-error').textContent = g.error?.message ?? 'Generation failed';
-      showImage(images[0] ?? null);
-    } else if (!first && g.status === 'cancelled') showImage(images[0] ?? null);
+      showImage(findImage(shown));
+    } else if (!first && g.status === 'cancelled') showImage(findImage(shown));
   } else if (running) {
     lastGeneration = `${g.id}:${g.status}`;
   }
