@@ -4,7 +4,7 @@
 import { randomInt } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { presetOf } from './models.js';
+import { fixedSteps, presetOf } from './models.js';
 
 const NAME_RE = /^[0-9TZ-]{20,40}-[0-9]{1,10}\.png$/;
 const MAX_PROMPT = 4000;
@@ -71,8 +71,14 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
       throw new GenerationError(400, 'bad_size', `Width and height are from ${SIZE.min} to ${SIZE.max} px in steps of ${SIZE.step}`);
     }
     if (width * height > SIZE.pixels) throw new GenerationError(400, 'bad_size', 'The image is larger than 4 megapixels');
+    const multiple = model.sizeMultiple ?? SIZE.step;
+    if (width % multiple || height % multiple) {
+      throw new GenerationError(400, 'bad_size', `Width and height of ${model.name} are multiples of ${multiple} px`);
+    }
     const steps = input.steps;
     if (!Number.isInteger(steps) || steps < 1 || steps > 100) throw new GenerationError(400, 'bad_steps', 'Steps are a whole number from 1 to 100');
+    const fixed = fixedSteps(model);
+    if (fixed && steps !== fixed) throw new GenerationError(400, 'bad_steps', `${model.name} always draws in ${fixed} steps`);
     if (typeof input.cfg !== 'number' || !(input.cfg >= 1 && input.cfg <= 10)) throw new GenerationError(400, 'bad_cfg', 'CFG is a number from 1 to 10');
     const cfg = Math.round(input.cfg * 100) / 100;
     const lora = input.lora ?? 0;

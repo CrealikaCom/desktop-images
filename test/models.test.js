@@ -7,7 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createModels, modelFiles, presetOf, validateCatalog } from '../src/models.js';
+import { createGenerator } from '../src/generator.js';
+import { createModels, fixedSteps, modelFiles, presetOf, validateCatalog } from '../src/models.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -66,6 +67,15 @@ test('the built-in catalog is valid: pinned https files with sizes and checksums
     if (m.featured) assert.ok(m.lora && m.presets.normal && m.presets.fast, `${m.id} has a speed-up LoRA and all speeds`);
     for (const key of modelFiles(c, m)) if (!c.files[key].manual) assert.match(c.files[key].url, /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//);
   }
+  // A file put in place by hand is found by its own name, and no other file of its folder is taken for it.
+  const manual = Object.entries(c.files).filter(([, f]) => f.manual);
+  for (const [key, f] of manual) {
+    const pattern = new RegExp(f.manual.pattern, 'i');
+    assert.match(path.posix.basename(f.path), pattern, key);
+    for (const [other, g] of Object.entries(c.files)) {
+      if (other !== key && path.posix.dirname(g.path) === path.posix.dirname(f.path)) assert.doesNotMatch(path.posix.basename(g.path), pattern, `${key} / ${other}`);
+    }
+  }
 });
 
 test('catalog checks: paths, urls, checksums and model references', () => {
@@ -81,6 +91,30 @@ test('catalog checks: paths, urls, checksums and model references', () => {
   assert.throws(bad({ models: [{ ...m, presets: { slow: { cfg: 4, steps: [20, 30] } } }] }), /3 step counts/);
   assert.throws(bad({ models: [{ ...m, lora: undefined }] }), /fast needs a speed-up LoRA/);
   assert.throws(bad({ files: { ...catalog().files, a: { path: 'diffusion_models/a.gguf', manual: { page: 'ftp://x' } } } }), /page/);
+  assert.throws(bad({ files: { ...catalog().files, a: { path: 'diffusion_models/a.gguf', manual: { page: 'https://example.com/' }, size: -1 } } }), /size/);
+});
+
+test('fixed schedules and size multiples: models whose recipe sets the steps and the size grid', async () => {
+  const fixed = {
+    id: 'h3', name: 'H3', recipe: 'r', components: { diffusion_model: 'a', embeddings_connectors: 'b', vae: 'b' },
+    sizeMultiple: 32, presets: { slow: { cfg: 1, steps: [6, 6, 6] } },
+  };
+  const c = validateCatalog(catalog({ models: [fixed] }));
+  assert.equal(fixedSteps(c.models[1]), 6);
+  assert.equal(fixedSteps(c.models[0]), null);
+  assert.equal(fixedSteps({ presets: { slow: { cfg: 4, steps: [20, 30, 40] } } }), null);
+  assert.equal(presetOf(c.models[1], { lora: 0, steps: 6, cfg: 1 }), null);
+  assert.throws(() => validateCatalog(catalog({ models: [{ ...fixed, sizeMultiple: 24 }] })), /sizeMultiple/);
+  assert.throws(() => validateCatalog({ ...catalog({ models: [fixed] }), sizes: [[1024, 1024], [1040, 1040]] }), /does not suit h3/);
+
+  const st = await createModels({ catalog: c, dir: path.join(tmp, 'fixed'), stateFile: path.join(tmp, 'fixed.json') }).status();
+  assert.deepEqual(st.models.map((m) => [m.fixedSteps, m.sizeMultiple]), [[null, 16], [6, 32]]);
+
+  const generator = createGenerator({ catalog: c, models: { ready: async () => false }, acquire: async () => assert.fail('no engine'), outputDir: tmp });
+  const input = { prompt: 'a cat', model: 'h3', width: 1024, height: 1024, steps: 6, cfg: 1 };
+  await assert.rejects(generator.submit({ ...input, steps: 8 }), { code: 'bad_steps' });
+  await assert.rejects(generator.submit({ ...input, width: 1040 }), { code: 'bad_size' });
+  await assert.rejects(generator.submit(input), { code: 'model_not_ready' });
 });
 
 test('download: resumes after a broken connection, checks the hash and marks the files ready', async () => {

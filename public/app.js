@@ -173,16 +173,17 @@ function basicValues(m = currentModel()) {
   return { lora: SPEEDS[speed], steps: p.steps[QUALITIES.indexOf(settings.quality)], cfg: p.cfg, width, height };
 }
 
-// What a generation uses: the Advanced values by hand, else Basic; no LoRA for a model without one.
+// What a generation uses: the Advanced values by hand, else Basic; no LoRA for a model without one,
+// and the model's own step count when its schedule is fixed.
 function values(m = currentModel()) {
   if (!settings.adv) return basicValues(m);
-  return { ...settings.adv, lora: m.lora ? settings.adv.lora : 0 };
+  return { ...settings.adv, lora: m.lora ? settings.adv.lora : 0, steps: m.fixedSteps ?? settings.adv.steps };
 }
 const same = (a, b) => ['lora', 'steps', 'cfg', 'width', 'height'].every((k) => a[k] === b[k]);
 
 // The Basic settings these values come from, or null when they were set by hand.
 function presetOf(m, v) {
-  if (!m) return null;
+  if (!m || m.fixedSteps) return null;
   for (const [speed, p] of Object.entries(m.presets)) {
     const quality = QUALITIES[p.steps.indexOf(v.steps)];
     if (quality && SPEEDS[speed] === v.lora && p.cfg === v.cfg) return { speed, quality };
@@ -191,6 +192,11 @@ function presetOf(m, v) {
 }
 
 function basicHint(m, v) {
+  if (m.fixedSteps) return `${m.name} always draws in ${m.fixedSteps} steps, CFG ${v.cfg}, so Speed and Quality do not apply.`;
+  if (!m.lora) {
+    const tail = { low: ' The quickest: good for trying prompts.', best: ' The slowest, with the most detail.' }[settings.quality] ?? '';
+    return `${v.steps} steps, CFG ${v.cfg}.${tail} ${m.name} has no speed-up LoRA, so Speed does not apply.`;
+  }
   const lora = { 0: 'without the speed-up LoRA', 0.5: 'with the speed-up LoRA at half weight', 1: 'with the speed-up LoRA' }[v.lora];
   const speed = speedOf(m);
   let tail = '';
@@ -198,8 +204,7 @@ function basicHint(m, v) {
   else if (speed === 'fast' && settings.quality === 'low') tail = ' The quickest: good for trying prompts.';
   else if (speed === 'slow') tail = ' Slower, more steps and more detail.';
   else if (speed === 'fast') tail = ' Fast, a little less detail.';
-  const only = m.lora ? '' : ` ${m.name} has no speed-up LoRA, so it always runs at Slow.`;
-  return `${v.steps} steps ${lora}, CFG ${v.cfg}.${tail}${only}`;
+  return `${v.steps} steps ${lora}, CFG ${v.cfg}.${tail}`;
 }
 
 function setStops(name, value, disabledValues = []) {
@@ -224,7 +229,7 @@ function renderSettings() {
   const lockedTitle = locked ? 'Advanced settings were changed, so Basic is not used. Reset them to use Basic again.' : '';
   $('basic').title = lockedTitle;
   setStops('speed', speedOf(m), m.lora ? Object.keys(SPEEDS).filter((s) => !m.presets[s]) : ['normal', 'fast']);
-  setStops('quality', settings.quality);
+  setStops('quality', settings.quality, m.fixedSteps ? QUALITIES : []);
   $('size').disabled = locked;
   $('basic-hint').textContent = locked ? '' : basicHint(m, basicValues(m));
 
@@ -236,6 +241,8 @@ function renderSettings() {
   for (const k of ['steps', 'cfg', 'width', 'height']) {
     if (document.activeElement !== $(k)) $(k).value = String(v[k]);
   }
+  $('steps').disabled = Boolean(m.fixedSteps);
+  $('steps').title = m.fixedSteps ? `${m.name} always draws in ${m.fixedSteps} steps` : '';
   $('advanced-reset').disabled = !locked;
   const transparent = Boolean(settings.transparentBackground);
   $('transparent-bg').checked = transparent;
@@ -260,8 +267,10 @@ function advancedProblem() {
   const h = Number($('height').value);
   if (!Number.isInteger(steps) || steps < 1 || steps > 100) return 'Steps are a whole number from 1 to 100.';
   if (!$('cfg').value || !(cfg >= 1 && cfg <= 10)) return 'CFG is a number from 1 to 10.';
-  const side = (n) => Number.isInteger(n) && n >= lim.min && n <= lim.max && n % lim.step === 0;
-  if (!side(w) || !side(h)) return `Width and height are from ${lim.min} to ${lim.max} px in steps of ${lim.step}.`;
+  const m = currentModel();
+  const step = Math.max(lim.step, m?.sizeMultiple ?? 0);
+  const side = (n) => Number.isInteger(n) && n >= lim.min && n <= lim.max && n % step === 0;
+  if (!side(w) || !side(h)) return `Width and height${step > lim.step ? ` of ${m.name}` : ''} are from ${lim.min} to ${lim.max} px in steps of ${step}.`;
   if (w * h > lim.pixels) return `At most ${Math.round(lim.pixels / 2 ** 20)} megapixels: ${((w * h) / 2 ** 20).toFixed(1)} now.`;
   return null;
 }
@@ -450,8 +459,11 @@ function reuse(info) {
   const v = { lora: info.lora ?? (info.turbo ? 1 : 0), steps: info.steps, cfg: info.cfg, width: info.width, height: info.height };
   const preset = m && presetOf(m, v);
   const size = `${v.width}x${v.height}`;
-  if (preset && state.sizes.some((s) => `${s.width}x${s.height}` === size)) {
+  const listedSize = state.sizes.some((s) => `${s.width}x${s.height}` === size);
+  if (preset && listedSize) {
     Object.assign(settings, { speed: preset.speed, quality: preset.quality, size, adv: null });
+  } else if (m?.fixedSteps && listedSize && !v.lora && v.cfg === m.presets.slow.cfg) {
+    Object.assign(settings, { size, adv: null });
   } else if (m && v.steps && v.cfg && v.width) {
     settings.adv = { ...v, lora: m.lora ? v.lora : 0 };
     settings.pane = 'advanced';

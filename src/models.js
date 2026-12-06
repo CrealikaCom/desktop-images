@@ -16,7 +16,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const KEY_RE = /^[a-z0-9][a-z0-9.-]{0,63}$/;
-const SLOTS = new Set(['diffusion_model', 'llm', 'vae', 'tokenizer', 'model', 'clip_l', 't5xxl']);
+const SLOTS = new Set(['diffusion_model', 'llm', 'llm_vision', 'embeddings_connectors', 'vae', 'tokenizer', 'model', 'clip_l', 't5xxl']);
 // Basic settings: Speed is the weight of the speed-up LoRA, Quality picks one of three step counts.
 export const SPEEDS = Object.freeze({ slow: 0, normal: 0.5, fast: 1 });
 export const QUALITIES = Object.freeze(['low', 'average', 'best']);
@@ -46,6 +46,8 @@ export function validateCatalog(catalog) {
     if (!rel || rel.startsWith('..') || path.posix.isAbsolute(rel) || rel !== f.path) throw new Error(`models: bad path for ${key}`);
     if (f.manual) {
       if (f.url) throw new Error(`models: ${key} is either downloaded or put in place by the user`);
+      // The size of the suggested file, shown on the Models tab; any matching file is used.
+      if (f.size !== undefined && !(Number.isSafeInteger(f.size) && f.size > 0)) throw new Error(`models: bad size for ${key}`);
       if (!isAllowedUrl(f.manual.page)) throw new Error(`models: ${key} needs a page to get it from`);
       try {
         new RegExp(f.manual.pattern ?? '', 'i');
@@ -78,6 +80,7 @@ export function validateCatalog(catalog) {
       }
       if (typeof p.cfg !== 'number' || p.cfg < 1 || p.cfg > 10) throw new Error(`models: ${m.id} ${speed} needs cfg`);
     }
+    if (m.sizeMultiple !== undefined && ![16, 32, 64].includes(m.sizeMultiple)) throw new Error(`models: ${m.id} has a bad sizeMultiple`);
   }
   if (!ids.size) throw new Error('models: no models');
   for (const s of catalog.sizes ?? []) {
@@ -86,6 +89,10 @@ export function validateCatalog(catalog) {
     }
   }
   if (!catalog.sizes?.length) throw new Error('models: no sizes');
+  // Every format of the Basic list has to suit every model.
+  for (const m of catalog.models) {
+    if (m.sizeMultiple && catalog.sizes.flat().some((n) => n % m.sizeMultiple)) throw new Error(`models: a size does not suit ${m.id}`);
+  }
   return catalog;
 }
 
@@ -96,8 +103,18 @@ export function modelFiles(catalog, model) {
   return [...new Set(keys)];
 }
 
-// The Basic settings these values come from, or null when they were set by hand.
+// A model whose sampling schedule is fixed by its recipe (custom sigmas): it has no speed-up LoRA
+// and the same step count everywhere. sd-server takes the step count from the schedule.
+export function fixedSteps(model) {
+  if (model.lora) return null;
+  const all = Object.values(model.presets).flatMap((p) => p.steps);
+  return all.every((n) => n === all[0]) ? all[0] : null;
+}
+
+// The Basic settings these values come from, or null when they were set by hand (or there is no
+// choice: the steps are fixed).
 export function presetOf(model, { lora, steps, cfg }) {
+  if (fixedSteps(model)) return null;
   for (const [speed, p] of Object.entries(model.presets)) {
     const quality = QUALITIES[p.steps.indexOf(steps)];
     if (quality && SPEEDS[speed] === lora && p.cfg === cfg) return { speed, quality };
@@ -189,6 +206,8 @@ export function createModels({ catalog, dir, stateFile, fetch = globalThis.fetch
           featured: Boolean(m.featured),
           lora: Boolean(m.lora),
           presets: m.presets,
+          fixedSteps: fixedSteps(m),
+          sizeMultiple: m.sizeMultiple ?? 16,
           licenses: [...new Set(keys.map((k) => catalog.files[k].license).filter(Boolean))],
           ready: keys.every((k) => files[k]),
           size: keys.reduce((n, k) => n + size(k), 0),

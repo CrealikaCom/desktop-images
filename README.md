@@ -13,11 +13,35 @@ media library.
 | --- | --- | --- |
 | [Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) | Z-Image Q4_K_M, Qwen3-4B Instruct Q4_K_M, FLUX.1 VAE: 7.3 GB | [Z-Image-Fun-Lora-Distill](https://huggingface.co/alibaba-pai/Z-Image-Fun-Lora-Distill), 8 steps |
 | [MOSS-Image SFT](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | MOSS-Image SFT Q4_K, Qwen3.5-9B Q4_K_M, its tokenizer, FLUX.2 VAE: 10.6 GB | [MOSS-Image-SFT-8-steps-dmd](https://huggingface.co/lodestones/MOSS-Image-SFT-8-steps-dmd), 8 steps |
+| [ERNIE-Image Turbo](https://huggingface.co/baidu/ERNIE-Image-Turbo) | ERNIE-Image Turbo Q4_K_M, Ministral 3 3B Instruct Q4_K_M, FLUX.2 VAE: 7.5 GB | none, a distilled 8-step model |
+| [ERNIE-Image](https://huggingface.co/baidu/ERNIE-Image) | ERNIE-Image Q4_K_M, Ministral 3 3B Instruct Q4_K_M, FLUX.2 VAE: 7.5 GB | none |
+| [Krea 2 Turbo](https://huggingface.co/krea/Krea-2-Turbo) | Krea 2 Turbo Q4_K_M\*, Qwen3-VL-4B Instruct Q4_K_M, Wan 2.1 VAE: 10 GB | none, a distilled 8-step model |
+| [Krea 2 Raw](https://huggingface.co/krea/Krea-2-Raw) | Krea 2 Raw Q4_K_M\*, Qwen3-VL-4B Instruct Q4_K_M, Wan 2.1 VAE: 10 GB | none |
+| [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) | MiniMax-H3-Image pruned Q4_K_M\*, Qwen3-VL-4B Instruct Q4_K_M with the P-H3 text connector\*, MiniMax-H3-Image VAE\*: 16.6 GB | none, a fixed 6-step schedule |
+| [P-H3-Image](https://huggingface.co/PrunaAI/P-H3-Image) | P-H3-Image AD-Q4_K\*, Qwen3-VL-4B Instruct Q4_K_M with the P-H3 text connector\*, P-H3-Image VAE\*: 19.9 GB | none, a fixed 8-step schedule |
+| [SDXL](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) | SDXL base 1.0, SDXL VAE fp16 fix: 7.7 GB | [SDXL-Lightning](https://huggingface.co/ByteDance/SDXL-Lightning) 8-step LoRA |
+| [Qwen-Image 2.1 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) | Qwen-Image 2.1 Turbo Q4_K_M\*, Qwen3-VL-8B Instruct Q4_K_M, Qwen-Image 2.1 VAE\*: 9.9 GB | none, a fixed 8-step schedule |
+| [Qwen-Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) | Qwen-Image 2.1 Q4_K\*, Qwen3-VL-8B Instruct Q4_K_M, Qwen-Image 2.1 VAE\*: 9.9 GB | none |
 
-All of them are licensed under Apache-2.0 by their authors. They are not part of this repository:
-`models.json` pins each file (Hugging Face revision, size and SHA-256), and the service downloads
-a model when you ask for it. Models marked `featured` are always offered in the model list; the
-others are listed on the Models tab and join the list once they are on the computer.
+\* You get these files yourself (see below).
+
+Z-Image, MOSS-Image and ERNIE-Image, and the text encoders, are licensed under Apache-2.0 by their
+authors. SDXL and SDXL-Lightning are under the CreativeML Open RAIL++-M license, with its use
+restrictions, and the SDXL VAE fp16 fix under MIT. Krea 2 is under the Krea 2 Community License,
+MiniMax-H3-Image under the MiniMax-H3-Image Community License, P-H3-Image under the MiniMax H3
+Community License and Qwen-Image 2.1 under the Qwen Research License (non-commercial use only):
+they limit commercial use or where the models may be used, and ask whoever runs them to accept
+their terms. The service does not download those files for you; read the license on the model's page
+before you get them. The models are not part of this repository: `models.json` pins each file it
+downloads (Hugging Face revision, size and SHA-256), and the service downloads a model when you
+ask for it. Models marked `featured` are always offered in the model list; the others are listed
+on the Models tab and join the list once they are on the computer.
+
+A model without a speed-up LoRA runs only at Slow, and Quality picks its step count. MiniMax-H3-Image,
+P-H3-Image and Qwen-Image 2.1 Turbo sample on a fixed schedule from their stable-diffusion.cpp
+recipe, so their step count cannot be changed (`fixedSteps`: every step count of the model is the
+same). Some models need width and height in larger steps than 16 px (`sizeMultiple`): 32 for the
+H3 models and Qwen-Image 2.1, 64 for SDXL.
 
 ## Settings
 
@@ -30,11 +54,14 @@ used instead of Basic until you reset them. The settings and the chosen model ar
 `<home>/data/images/settings.json`.
 
 A file whose license does not allow downloading it for you has no `url` in `models.json` but a
-`manual` entry: the page to get it from and a name pattern. The Models tab shows where to put it;
-any file in that folder whose name matches the pattern is used, so it does not need renaming.
+`manual` entry: the page to get it from and a name pattern, and the size of the suggested file
+for the Models tab. The Models tab shows where to put it; any file in that folder whose name
+matches the pattern is used, so it does not need renaming. The P-H3 text connector is the
+exception: it is published as `diffusion_pytorch_model.safetensors`, so it is saved as
+`p-h3-image_text_connector.safetensors`.
 
-Files go to the engine's own folder, `<home>/models/sd/` (`diffusion_models/`, `text_encoders/`,
-`tokenizers/`, `vae/`, `loras/`), so other services and the sd-server web UI see them too. A
+Files go to the engine's own folder, `<home>/models/sd/` (`checkpoints/`, `diffusion_models/`,
+`text_encoders/`, `tokenizers/`, `vae/`, `loras/`), so other services and the sd-server web UI see them too. A
 download resumes where it stopped; a file is used only after its SHA-256 matched. The check is
 remembered in `<home>/data/images/models-verified.json` together with the file size and time, so
 files are not hashed again on every start.
