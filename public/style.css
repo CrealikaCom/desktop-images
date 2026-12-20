@@ -65,6 +65,37 @@ body { margin: 0; color: var(--cr-text); font: 400 15px/1.5 var(--cr-font); }
 .images-model p { margin: 0; font-size: 14px; }
 .images-model .cr-busy-track { width: 100%; }
 
+/* Source image (image to image): collapsed by default; the summary names the picked image. */
+.images-source { padding-top: 14px; border-top: 1px solid var(--cr-border); }
+.images-source summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.images-source summary::-webkit-details-marker { display: none; }
+.images-source summary::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 3px 0;
+  border-right: 2px solid var(--cr-text-muted);
+  border-bottom: 2px solid var(--cr-text-muted);
+  transform: rotate(45deg);
+  transition: transform 0.15s ease;
+}
+.images-source[open] summary::after { margin-bottom: -3px; transform: rotate(-135deg); }
+.images-source summary:focus-visible { outline: 2px solid var(--cr-focus); outline-offset: 2px; border-radius: var(--cr-radius-control); }
+.images-source summary .cr-label { flex: none; color: var(--cr-text); font-size: 14px; font-weight: 600; }
+.images-source-summary { flex: 1; min-width: 0; overflow: hidden; font-size: 13px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.images-source-body { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.images-source .cr-picked-image { max-width: 140px; max-height: 140px; }
+.images-source .cr-picked-caption { max-width: 140px; overflow-wrap: anywhere; }
+
 /* Generation settings: Basic and Advanced. */
 .images-settings { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--cr-border); }
 .images-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

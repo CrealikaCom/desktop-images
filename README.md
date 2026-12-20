@@ -2,7 +2,7 @@
 
 Image generation on your own computer, as a Crealika Desktop service. Describe a picture, pick a
 model, a speed, a quality and a format (or set the LoRA weight, steps, CFG, size and seed
-yourself); the image is drawn by the shared
+yourself), and if you like start from a picture of your own (image to image); the image is drawn by the shared
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) engine and saved in
 `<home>/output/images`. Signed in with Crealika ID, you can also send an image to your Crealika
 media library.
@@ -53,6 +53,13 @@ and height from 512 px in steps of 16 up to 4 megapixels, and the seed. Changed 
 used instead of Basic until you reset them. The settings and the chosen model are kept in
 `<home>/data/images/settings.json`.
 
+**Source image**, between the model and the generation settings, is collapsed and empty at first.
+Pick or drop a PNG, JPEG or WebP there and the image starts from it instead of noise (image to
+image); **Denoising strength** sets how much of it is redrawn: 0 keeps the source image, 1 draws
+from the prompt alone. The page crops the picture from the centre and scales it to the image size
+before sending it. The source image is not kept (the section is empty again after a reload); the
+strength is kept with the settings and in the JSON file of the image.
+
 A file whose license does not allow downloading it for you has no `url` in `models.json` but a
 `manual` entry: the page to get it from and a name pattern, and the size of the suggested file
 for the Models tab. The Models tab shows where to put it; any file in that folder whose name
@@ -71,12 +78,13 @@ files are not hashed again on every start.
 The manifest lists `"engines": ["sd"]`, so installing Images installs stable-diffusion.cpp too.
 The backend asks the host for the engine (`acquireEngine`), keeps its address and key and never
 passes the key to the page. Each generation is a job of the native sd-server API
-(`POST /sdcpp/v1/img_gen` with the recipe, the component files and the LoRA), followed until it is
+(`POST /sdcpp/v1/img_gen` with the recipe, the component files and the LoRA, and for image to
+image `init_image` and `strength`), followed until it is
 done; the page shows the stage and the sampling step, and can cancel it. One image at a time.
 
 Every image is a PNG with a JSON file next to it: prompt, model, LoRA weight, steps, CFG (and the
-Basic speed and quality they come from), size, seed, time and, once sent, the media library asset
-id. The History tab pages through them, filtered by words of the prompt and by model. The media library gets the PNG with the same details as
+Basic speed and quality they come from), size, seed, the denoising strength of image to image, time
+and, once sent, the media library asset id. The History tab pages through them, filtered by words of the prompt and by model. The media library gets the PNG with the same details as
 metadata, through its public address with an access token issued for it.
 
 Local image generation is never filtered. When a signed-in user sends an image to the Crealika

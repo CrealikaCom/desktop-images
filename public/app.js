@@ -1,6 +1,6 @@
 // Images page: Generate (the form, the current generation, recent images), History (all images,
 // filtered and paged) and Models (downloading models, models the user adds themselves).
-import { applyTheme, createBusy, createSlider, mountAppHeader, showToast } from '/crealika-ui-core/crealika-ui.js';
+import { applyTheme, createBusy, createDropzone, createSlider, mountAppHeader, showToast } from '/crealika-ui-core/crealika-ui.js';
 import { removeImageBackground } from './bg-removal.js';
 import { checkImageBeforeUpload } from './media-check.js';
 
@@ -78,6 +78,7 @@ const STAGES = {
   waiting: 'Waiting for the engine',
   preparing: 'Loading the model',
   conditioning: 'Reading the prompt',
+  vae_encode: 'Reading the source image',
   sampling: 'Drawing',
   vae_decode: 'Finishing the image',
   encoding: 'Saving',
@@ -140,7 +141,7 @@ for (const id of TABS) {
 // Basic: speed, quality and the format. adv: the Advanced values once changed by hand, else null;
 // while it is set, Basic is not used. The seed is apart: Basic has none, so it never locks Basic.
 // Kept by the service: its port, and so the page's localStorage, is new on every start.
-const settings = { model: null, pane: 'basic', speed: 'fast', quality: 'average', size: '1024x1024', adv: null, transparentBackground: false };
+const settings = { model: null, pane: 'basic', speed: 'fast', quality: 'average', size: '1024x1024', adv: null, transparentBackground: false, strength: 0.6 };
 Object.assign(settings, await api('/api/settings').catch((err) => console.error(err)));
 
 // One request at a time, so the last change is the one that stays.
@@ -248,6 +249,7 @@ function renderSettings() {
   $('transparent-bg').checked = transparent;
   $('transparent-bg-adv').checked = transparent;
   renderSizeHint();
+  renderSource();
 }
 
 function renderSizeHint() {
@@ -339,6 +341,115 @@ for (const id of ['transparent-bg', 'transparent-bg-adv']) {
   });
 }
 
+// ---- source image (image to image) ----
+
+// The picked image: { name, bitmap, url } or null. It is not kept: the section is empty after a reload.
+let source = null;
+const SOURCE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const MAX_SOURCE_FILE = 64 * 1024 * 1024;
+
+const strengthSlider = createSlider({
+  label: 'Denoising strength', min: 0, max: 1, step: 0.05, value: settings.strength, format: (v) => v.toFixed(2),
+  onInput: (v) => {
+    settings.strength = v;
+    renderSource();
+  },
+  onChange: () => saveSettings(),
+});
+$('strength-slot').append(strengthSlider.element);
+
+const sourceDrop = createDropzone({
+  label: 'Choose an image', hint: 'PNG, JPEG or WebP, or drop it here', accept: SOURCE_TYPES.join(','), onFile: pickSource,
+});
+$('source-drop').append(sourceDrop.element);
+
+async function pickSource(file) {
+  if (!SOURCE_TYPES.includes(file.type)) return showToast('Choose a PNG, JPEG or WebP image.');
+  if (file.size > MAX_SOURCE_FILE) return showToast(`The image is larger than ${MAX_SOURCE_FILE / 2 ** 20} MB.`);
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return showToast('This image cannot be read.');
+  }
+  clearSource();
+  source = { name: file.name, bitmap, url: URL.createObjectURL(file) };
+  $('source-image').src = source.url;
+  renderSource();
+}
+
+function clearSource() {
+  if (!source) return;
+  source.bitmap.close();
+  URL.revokeObjectURL(source.url);
+  source = null;
+  $('source-image').removeAttribute('src');
+}
+
+function renderSource() {
+  const picked = Boolean(source);
+  $('source-drop').hidden = picked;
+  $('source-picked').hidden = !picked;
+  strengthSlider.element.hidden = !picked;
+  strengthSlider.setValue(settings.strength);
+  // Collapsed, the summary still tells that the next image starts from the picture.
+  $('source-summary').textContent = picked ? `${source.name} · ${settings.strength.toFixed(2)}` : '';
+  if (!picked) {
+    $('source-hint').textContent = 'Start from your own picture instead of noise: image to image.';
+    return;
+  }
+  const { bitmap } = source;
+  $('source-caption').textContent = `${source.name} · ${bitmap.width}×${bitmap.height}`;
+  const m = currentModel();
+  const v = m ? values(m) : null;
+  const strength = { 0: 'The image stays as it is.', 1: 'The image is drawn from the prompt alone.' }[settings.strength]
+    ?? '0 keeps the source image, 1 draws from the prompt alone.';
+  let fit = '';
+  if (v && (bitmap.width !== v.width || bitmap.height !== v.height)) {
+    const crop = Math.abs(bitmap.width / bitmap.height - v.width / v.height) > 0.01 ? 'cropped from the centre and scaled' : 'scaled';
+    fit = ` The picture is ${crop} to ${v.width}×${v.height}.`;
+  }
+  $('source-hint').textContent = `${strength}${fit}`;
+}
+
+$('source-replace').addEventListener('click', () => $('source-file').click());
+$('source-file').addEventListener('change', () => {
+  const file = $('source-file').files?.[0];
+  $('source-file').value = '';
+  if (file) pickSource(file);
+});
+$('source-remove').addEventListener('click', () => {
+  clearSource();
+  renderSource();
+});
+// A picture dropped on the picked one replaces it.
+$('source-picked').addEventListener('dragover', (e) => e.preventDefault());
+$('source-picked').addEventListener('drop', (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer?.files?.[0];
+  if (file) pickSource(file);
+});
+
+// The source cropped from the centre to the image size (the engine would crop it too, but with
+// nearest-neighbour scaling) as a PNG data URL; the alpha channel stays for the models that use it.
+async function sourceData(width, height) {
+  const { bitmap } = source;
+  const scale = Math.max(width / bitmap.width, height / bitmap.height);
+  const sw = width / scale;
+  const sh = height / scale;
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, (bitmap.width - sw) / 2, (bitmap.height - sh) / 2, sw, sh, 0, 0, width, height);
+  const blob = await canvas.convertToBlob({ type: 'image/png' });
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 // ---- the form ----
 
 // In the list: the models that come with the service, the downloaded ones and the chosen one.
@@ -400,6 +511,7 @@ function describe(info) {
   return [
     info.modelName ?? m?.name, settingsText, info.width && `${info.width}×${info.height}`,
     isTransparent(info) && 'Transparent background',
+    info.strength !== undefined && `From an image, denoising ${info.strength}`,
     info.seed !== undefined && `seed ${info.seed}`,
     info.seconds && `${info.seconds} s`,
   ].filter(Boolean).join(' · ');
@@ -469,6 +581,8 @@ function reuse(info) {
     settings.pane = 'advanced';
   }
   settings.transparentBackground = Boolean(info.transparentBackground);
+  // The source image is not kept, only how strongly it was redrawn.
+  if (typeof info.strength === 'number') settings.strength = info.strength;
   saveSettings();
   renderForm();
   selectTab('generate');
@@ -905,11 +1019,13 @@ $('form').addEventListener('submit', async (event) => {
   }
   $('generate').disabled = true;
   try {
+    const v = values();
+    const img2img = source ? { initImage: await sourceData(v.width, v.height), strength: settings.strength } : {};
     await api('/api/generate', {
       method: 'POST',
       body: {
-        prompt: $('prompt').value, model: currentModel().id, ...values(), seed: seedText ? Number(seedText) : null,
-        transparentBackground: Boolean(settings.transparentBackground),
+        prompt: $('prompt').value, model: currentModel().id, ...v, seed: seedText ? Number(seedText) : null,
+        transparentBackground: Boolean(settings.transparentBackground), ...img2img,
       },
     });
   } catch (err) {

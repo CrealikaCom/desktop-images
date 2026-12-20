@@ -9,7 +9,7 @@ import {
   sendJson, sendText, serve, servicesRoute, serveUiCore, setPreferences,
 } from './lib/crealika-service.js';
 import { BgRemovalError, createBgRemoval } from './src/bg-removal.js';
-import { createGallery, createGenerator, GenerationError, isImageName, SIZE } from './src/generator.js';
+import { createGallery, createGenerator, GenerationError, isImageName, MAX_SOURCE_BYTES, SIZE } from './src/generator.js';
 import { MediaError, mediaUrl, uploadImage } from './src/media.js';
 import { createMediaCheck, MediaCheckError } from './src/media-check.js';
 import { createModels, ModelsError } from './src/models.js';
@@ -155,11 +155,21 @@ async function route(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
   if (pathname === '/api/generate' && req.method === 'POST') {
-    const body = await readJson(req);
+    // Room for the source image of image to image, as base64. A body that is too large is not read
+    // to the end, so the connection is closed after the answer.
+    const limit = Math.ceil(MAX_SOURCE_BYTES / 3) * 4 + (1 << 20);
+    const tooLarge = () => {
+      res.setHeader('connection', 'close');
+      return new GenerationError(413, 'too_large', 'The source image is too large');
+    };
+    if (Number(req.headers['content-length']) > limit) throw tooLarge();
+    const body = await readJson(req, limit).catch((err) => {
+      throw err.message === 'request body is too large' ? tooLarge() : err;
+    });
     return sendJson(res, 202, await generator.submit({
       prompt: body.prompt, model: body.model, lora: body.lora, steps: body.steps, cfg: body.cfg,
       width: body.width, height: body.height, seed: body.seed,
-      transparentBackground: body.transparentBackground,
+      transparentBackground: body.transparentBackground, initImage: body.initImage, strength: body.strength,
     }));
   }
   if (pathname === '/api/generate/cancel' && req.method === 'POST') {
@@ -242,7 +252,7 @@ async function route(req, res, url) {
         generator: 'Crealika Desktop Images',
         generatorVersion: manifest.version,
         prompt: info.prompt, model: info.modelName ?? info.model, seed: info.seed, width: info.width, height: info.height,
-        steps: info.steps, cfg: info.cfg, lora: info.lora, speed: info.speed, quality: info.quality,
+        steps: info.steps, cfg: info.cfg, lora: info.lora, speed: info.speed, quality: info.quality, strength: info.strength,
         transparentBackground: Boolean(info.transparentBackground && info.backgroundRemoved !== false),
       },
     });

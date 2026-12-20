@@ -38,6 +38,29 @@
           </div>
         </div>
 
+        <details id="source" class="images-source">
+          <summary>
+            <span class="cr-label">Source image</span>
+            <span id="source-summary" class="images-source-summary muted"></span>
+          </summary>
+          <div class="images-source-body">
+            <div id="source-drop"></div>
+            <div id="source-picked" class="cr-picked" hidden>
+              <figure class="cr-picked-figure">
+                <img id="source-image" class="cr-picked-image" alt="Source image">
+                <figcaption id="source-caption" class="cr-picked-caption"></figcaption>
+              </figure>
+              <div class="cr-picked-actions">
+                <button id="source-replace" class="cr-button" type="button">Replace</button>
+                <button id="source-remove" class="cr-button" type="button">Remove</button>
+                <input id="source-file" type="file" accept="image/png,image/jpeg,image/webp" hidden tabindex="-1">
+              </div>
+            </div>
+            <div id="strength-slot"></div>
+            <p id="source-hint" class="images-hint muted"></p>
+          </div>
+        </details>
+
         <div class="images-settings">
           <div class="images-settings-head">
             <span class="cr-label">Generation settings</span>

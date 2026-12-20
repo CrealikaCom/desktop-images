@@ -12,6 +12,14 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 // Image size: each side from 512 px in steps of 16, at most 4 megapixels in all. The real limit is
 // the video memory; a size that does not fit fails in the engine and the page shows its error.
 export const SIZE = Object.freeze({ min: 512, max: 4096, step: 16, pixels: 4 * 1024 * 1024 });
+// Image to image: the source image comes as a data URL (the page crops it to the image size).
+export const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
+const SOURCE_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+const SOURCE_MAGIC = {
+  png: (b) => b.subarray(0, 8).equals(PNG_MAGIC),
+  jpeg: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  webp: (b) => b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP',
+};
 
 export class GenerationError extends Error {
   constructor(status, code, message) {
@@ -90,9 +98,24 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
     if (input.transparentBackground !== undefined && typeof input.transparentBackground !== 'boolean') {
       throw new GenerationError(400, 'bad_transparent_background', 'Transparent background must be a boolean');
     }
+    // strength is the denoising strength: 0 keeps the source image, 1 draws only from the prompt.
+    let initImage = null;
+    let strength = null;
+    if (input.initImage !== undefined && input.initImage !== null) {
+      const m = typeof input.initImage === 'string' ? SOURCE_RE.exec(input.initImage) : null;
+      const bytes = m && m[2].length <= Math.ceil(MAX_SOURCE_BYTES / 3) * 4 ? Buffer.from(m[2], 'base64') : null;
+      if (!bytes || bytes.length > MAX_SOURCE_BYTES || !SOURCE_MAGIC[m[1]](bytes)) {
+        throw new GenerationError(400, 'bad_source_image', `The source image is a PNG, JPEG or WebP of at most ${MAX_SOURCE_BYTES / 2 ** 20} MB`);
+      }
+      if (typeof input.strength !== 'number' || !(input.strength >= 0 && input.strength <= 1)) {
+        throw new GenerationError(400, 'bad_strength', 'The denoising strength is from 0 to 1');
+      }
+      initImage = input.initImage;
+      strength = Math.round(input.strength * 100) / 100;
+    }
     return {
       prompt, model, lora: Math.round(lora * 100) / 100, steps, cfg, width, height, seed,
-      transparentBackground: input.transparentBackground === true,
+      transparentBackground: input.transparentBackground === true, initImage, strength,
     };
   }
 
@@ -116,6 +139,7 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
       seed: job.params.seed,
       transparentBackground: job.params.transparentBackground,
       ...(job.params.transparentBackground ? { backgroundRemoved: false } : {}),
+      ...(job.params.strength !== null ? { strength: job.params.strength } : {}),
       createdAt: new Date(job.createdAt).toISOString(),
       seconds: Math.round((now() - job.createdAt) / 100) / 10,
       media: null,
@@ -170,7 +194,7 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
         params: {
           prompt: p.prompt, model: p.model.id, modelName: p.model.name, lora: p.lora, steps: p.steps, cfg: p.cfg,
           speed: preset?.speed ?? null, quality: preset?.quality ?? null, width: p.width, height: p.height, seed: p.seed,
-          transparentBackground: p.transparentBackground,
+          transparentBackground: p.transparentBackground, strength: p.strength,
         },
         progress: null,
         image: null,
@@ -199,6 +223,7 @@ export function createGenerator({ catalog, models, acquire, outputDir, pollMs = 
             model: { recipe: sel.recipe, models: sel.models },
             sample_params: sample,
             lora: p.lora > 0 && sel.lora ? [{ path: sel.lora, multiplier: p.lora }] : [],
+            ...(p.initImage ? { init_image: p.initImage, strength: p.strength } : {}),
             preview: 'none',
             output_format: 'png',
           }),

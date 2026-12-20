@@ -258,12 +258,16 @@ test('generating needs the model files; downloading puts them into models/sd', a
 });
 
 const job = (patch) => ({ prompt: 'a fox', model: 'tiny', lora: 1, steps: 8, cfg: 1, width: 1024, height: 1024, ...patch });
+const PNG_URL = `data:image/png;base64,${PNG.toString('base64')}`;
 
 test('settings and sizes are checked: steps, CFG, LoRA weight, 512 px to 4 megapixels in steps of 16', async () => {
   for (const patch of [
     { width: 1000 }, { width: 496 }, { width: 2048, height: 2064 }, { steps: 0 }, { steps: 101 }, { steps: 8.5 },
     { cfg: 0.5 }, { cfg: 11 }, { cfg: '3' }, { lora: 1.2 }, { lora: -0.1 }, { prompt: ' ' }, { seed: -1 },
     { transparentBackground: 'yes' },
+    { initImage: 'not-a-data-url', strength: 0.5 }, { initImage: PNG_URL }, { initImage: PNG_URL, strength: 1.5 },
+    { initImage: PNG_URL, strength: '0.5' }, { initImage: `data:image/png;base64,${Buffer.from('not a png').toString('base64')}`, strength: 0.5 },
+    { initImage: `data:image/gif;base64,${PNG.toString('base64')}`, strength: 0.5 },
   ]) {
     const res = await post('/api/generate', job(patch));
     assert.equal(res.status, 400, JSON.stringify(patch));
@@ -431,6 +435,31 @@ test('background removal assets and transparent PNG replacement work end to end'
   assert.equal(image.backgroundRemoved, true);
   assert.deepEqual(await fs.readFile(path.join(tmp, 'output', name)), transparentPng);
   assert.equal((await state()).generation.image.backgroundRemoved, true);
+});
+
+test('image to image sends the source image and the denoising strength, and keeps the strength', async () => {
+  const res = await post('/api/generate', job({ prompt: 'a fox from a photo', seed: 7, initImage: PNG_URL, strength: 0.35 }));
+  assert.equal(res.status, 202);
+  const started = await res.json();
+  assert.equal(started.params.strength, 0.35);
+  assert.equal(JSON.stringify(started).includes(PNG.toString('base64')), false);
+  const st = await until((s) => s.generation.status === 'completed' && s.generation.params.prompt === 'a fox from a photo');
+  const req = imgGen.at(-1);
+  assert.equal(req.init_image, PNG_URL);
+  assert.equal(req.strength, 0.35);
+  assert.equal(st.generation.image.strength, 0.35);
+  const saved = JSON.parse(await fs.readFile(path.join(tmp, 'output', st.generation.image.name.replace(/\.png$/, '.json')), 'utf8'));
+  assert.equal(saved.strength, 0.35);
+
+  // Text to image sends neither and saves no strength.
+  await post('/api/generate', job({ prompt: 'a fox from nothing', strength: 0.5 }));
+  const plain = await until((s) => s.generation.status === 'completed' && s.generation.params.prompt === 'a fox from nothing');
+  assert.equal('init_image' in imgGen.at(-1), false);
+  assert.equal('strength' in imgGen.at(-1), false);
+  assert.equal(plain.generation.image.strength, undefined);
+
+  const huge = await post('/api/generate', job({ initImage: `data:image/png;base64,${'A'.repeat(34 * 2 ** 20)}`, strength: 0.5 }));
+  assert.equal(huge.status, 413);
 });
 
 test('releasing the engine hands it back to the host', async () => {
